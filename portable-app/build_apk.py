@@ -271,11 +271,13 @@ def stage_payload(stage):
          spawn_src, "-o", stage / "lib" / "libandroid-spawn.so"])
 
     # Trimmed JRE for reseam's embedded JNI runtime (bundle patches run on a JVM).
+    # jdk.crypto.ec supplies SunEC: apksig's KeyFactory needs it to verify APKs signed
+    # with EC/EdDSA keys (java.base alone throws "EC KeyFactory not available").
     jre = stage / "jre"
     jlink = JAVA_HOME / "bin" / "jlink"
     if not jlink.exists():
         raise SystemExit(f"jlink not found at {jlink}; set JAVA_HOME to a full JDK")
-    run([jlink, "--add-modules", "java.base", "--strip-debug", "--no-header-files",
+    run([jlink, "--add-modules", "java.base,jdk.crypto.ec", "--strip-debug", "--no-header-files",
          "--no-man-pages", "--compress=zip-6", "--output", jre])
 
     dst = py / "lib" / "python3.14"
