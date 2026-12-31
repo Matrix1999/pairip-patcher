@@ -7,6 +7,7 @@ __pycache__/
 portable-app/build/
 *.apk
 *.apks
+reseam-runtime.jar
 
 # Local work / scratch
 baseline-work/

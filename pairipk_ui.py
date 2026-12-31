@@ -72,6 +72,14 @@ RESEAM_RUNTIME_SHA256 = "50a979db146a3f0fe09c5c7da133c63d0d7df55e9833ea54582e7b6
 RESEAM_CACHE_VERSION = "1.8.2"
 
 PAIRIP_PATCH = "top.madkarma.patches.universal.pairip.pairipVmIntegrity"
+# Fallback patch set for apps whose Pairip VM key is Play-managed: pairipVmIntegrity
+# ("Keep the Pairip VM") refuses those outright, so strip Pairip instead.
+PATCH_REMOVE_PAIRIP = "top.madkarma.patches.universal.pairip.removePairip"
+PATCH_IDENTITY_CRISIS = "top.madkarma.patches.universal.signature.identityCrisis"
+PATCH_SPOOF_APK_ACCESS = "top.madkarma.patches.universal.signature.spoofApkFileAccess"
+# Presence of this dex method is exactly the condition that makes pairipVmIntegrity
+# throw "the VM is encrypted with a key only Google Play imports".
+PLAY_VM_KEY_METHOD = b"isEncryptionKeyPresent"
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 DEFAULT_JAVA_HOME = "/data/user/0/ai.antigem/files/usr/lib/jvm/java-21-openjdk"
@@ -724,7 +732,23 @@ def sign_apk(src, dst, log=None):
         raise RuntimeError(f"apksigner produced no output for {Path(src).name}")
 
 
-def certs_sha256(apk_path):
+def apk_min_sdk(apk_path, default=None):
+    """minSdkVersion a component declares; `default` when its manifest has no uses-sdk.
+
+    A split such as Mojo's split_templates carries no uses-sdk of its own, so the
+    effective min SDK is the package's (from base.apk) -- not the apksigner
+    fallback of 1, which would wrongly demand a JAR/v1 signature.
+    """
+    import axml_edit
+    try:
+        with zipfile.ZipFile(apk_path) as z:
+            value = axml_edit.min_sdk(z.read("AndroidManifest.xml"))
+    except Exception:
+        value = None
+    return default if value is None else value
+
+
+def certs_sha256(apk_path, min_sdk=None):
     if PORTABLE:
         from apksign import verify_apk
         try:
@@ -732,7 +756,11 @@ def certs_sha256(apk_path):
         except Exception as e:
             raise RuntimeError(f"signature verification failed for {Path(apk_path).name}: {e}")
         return res["cert_sha256_list"]
-    rc, out = run_cmd([APKSIGNER, "verify", "--print-certs", str(apk_path)], log=None, env=tool_env())
+    cmd = [APKSIGNER, "verify", "--print-certs"]
+    if min_sdk is not None:
+        cmd += ["--min-sdk-version", str(min_sdk)]
+    cmd.append(str(apk_path))
+    rc, out = run_cmd(cmd, log=None, env=tool_env())
     if rc != 0:
         raise RuntimeError(f"apksigner verify failed for {Path(apk_path).name}: {out[-400:]}")
     return re.findall(r"certificate SHA-256 digest:\s*([0-9a-fA-F]+)", out)
@@ -802,6 +830,99 @@ def new_job(name, input_path):
     return job
 
 
+def _rewrite_zip_replace_entry(src_zip, dst_zip, name, replacement_path):
+    """Copy src_zip to dst_zip, substituting the entry `name` with the bytes of
+    replacement_path. Every entry is streamed so large components never sit in RAM."""
+    with zipfile.ZipFile(src_zip) as zin, zipfile.ZipFile(dst_zip, "w") as zout:
+        for zi in zin.infolist():
+            if zi.filename == name:
+                with open(replacement_path, "rb") as fh, zout.open(zi, "w") as out:
+                    shutil.copyfileobj(fh, out)
+            else:
+                with zin.open(zi) as fh, zout.open(zi, "w") as out:
+                    shutil.copyfileobj(fh, out)
+
+
+def _replace_zip_entry(src_zip, name, replacement_path):
+    """Rewrite src_zip in place, substituting entry `name` with replacement_path."""
+    tmp = Path(src_zip).with_name(Path(src_zip).name + ".new")
+    _rewrite_zip_replace_entry(src_zip, tmp, name, replacement_path)
+    tmp.replace(src_zip)
+
+
+def _dex_has(apk_path, needle):
+    """True when any dex in the apk contains `needle`."""
+    with zipfile.ZipFile(apk_path) as z:
+        return any(n.endswith(".dex") and needle in z.read(n) for n in z.namelist())
+
+
+def prepare_reseam_input(input_copy, kind, log):
+    """Make the input acceptable to reseam and pick the right patch set.
+
+    1. Strip pairip components nested inside other pairip components. reseam's
+       removePairip collects every pairip-named component into one list and deletes
+       them in tag order (activity, activity-alias, service, receiver, provider,
+       meta-data), so a pairip meta-data nested under a pairip service is already
+       gone when .remove() runs on it -> "invalid or removed XML element".
+    2. Re-sign the edited base. spoofApkFileAccess verifies the input is byte-intact
+       ("Patch the APKs as distributed"), so the edit must carry a valid signature --
+       we re-sign with the key we hold. orig_base is extracted before this runs and
+       stays the pristine delta target; assets/IdentityCrisis is recomputed later
+       against it, so reseam's embedded original is discarded either way.
+
+    Returns the list of patch ids to --enable.
+    """
+    import axml_edit
+    input_copy = Path(input_copy)
+    tmpdir = input_copy.parent
+
+    if kind == "apk":
+        standalone = True
+        base_entry = None
+        base_src = input_copy
+        with zipfile.ZipFile(base_src) as z:
+            manifest = z.read("AndroidManifest.xml")
+    else:
+        standalone = False
+        with zipfile.ZipFile(input_copy) as z:
+            base_entry = pick_base_entry(z.namelist())
+            base_src = tmpdir / "prepare-base.apk"
+            extract_zip_entry(z, base_entry, base_src)
+        with zipfile.ZipFile(base_src) as z:
+            manifest = z.read("AndroidManifest.xml")
+
+    edited = axml_edit.strip_nested_pairip(manifest)
+    play_vm = _dex_has(base_src, PLAY_VM_KEY_METHOD)
+
+    if edited != manifest:
+        mpath = tmpdir / "prepare-manifest.bin"
+        mpath.write_bytes(edited)
+        b1 = tmpdir / "prepare-base-edited.apk"
+        _rewrite_zip_replace_entry(base_src, b1, "AndroidManifest.xml", mpath)
+        b2 = tmpdir / "prepare-base-signed.apk"
+        sign_apk(b1, b2)
+        signed_size = b2.stat().st_size
+        if standalone:
+            shutil.move(str(b2), str(input_copy))
+        else:
+            _replace_zip_entry(input_copy, base_entry, b2)
+        for p in (mpath, b1, b2, base_src if not standalone else None):
+            if p is not None:
+                Path(p).unlink(missing_ok=True)
+        log(f"reseam input: stripped {len(manifest) - len(edited)} B of nested pairip "
+            f"manifest elements, re-signed base ({fmt_size(signed_size)})")
+    else:
+        log("reseam input manifest: no nested pairip components")
+        if not standalone:
+            base_src.unlink(missing_ok=True)
+
+    if play_vm:
+        log("Play-managed Pairip VM key present (isEncryptionKeyPresent); 'Keep the Pairip "
+            "VM' refuses such apps -> removing Pairip instead")
+        return [PATCH_REMOVE_PAIRIP, PATCH_IDENTITY_CRISIS, PATCH_SPOOF_APK_ACCESS]
+    return [PAIRIP_PATCH]
+
+
 def job_thread(job):
     jid = job["id"]
     jdir = Path(job["dir"])
@@ -863,18 +984,20 @@ def job_thread(job):
             log(f"pristine original splits: {', '.join(orig_splits) or '(none)'}")
 
         # run reseam
-        job_set(job, stage="running_reseam", message="Applying reseam patches (pairipVmIntegrity + IdentityCrisis)…")
+        job_set(job, stage="running_reseam", message="Applying reseam patches…")
         reseam_out = jdir / ("reseam-out.apks" if kind == "apks" else "reseam-out.apk")
         env = main_env()
         stage_reseam_runtime(env, log)
+        enables = prepare_reseam_input(input_copy, kind, log)
         cmd = [
             RESEAM, "patch", str(input_copy),
             "--bundle", str(BUNDLE),
             "--trust", TRUST_FILE.read_text().strip(),
             "--preset", "none",
-            "--enable", PAIRIP_PATCH,
-            "--output", str(reseam_out),
         ]
+        for patch_id in enables:
+            cmd += ["--enable", patch_id]
+        cmd += ["--output", str(reseam_out)]
         log("$ " + " ".join(cmd))
         proc = subprocess.Popen(
             cmd,
@@ -1011,13 +1134,14 @@ def finalize_thread(job, edited_path):
 
         # cert consistency
         job_set(job, message="Verifying signatures and runtime delta reconstruction…")
-        base_certs = set(certs_sha256(signed_base))
+        pkg_min_sdk = apk_min_sdk(signed_base)
+        base_certs = set(certs_sha256(signed_base, min_sdk=pkg_min_sdk))
         if len(base_certs) != 1:
             raise RuntimeError(f"base.apk has unexpected signer set: {sorted(base_certs)}")
         base_cert = next(iter(base_certs))
         log(f"base signer SHA-256: {base_cert}")
         for sname, spath in signed_splits.items():
-            scerts = set(certs_sha256(spath))
+            scerts = set(certs_sha256(spath, min_sdk=apk_min_sdk(spath, default=pkg_min_sdk)))
             if scerts != base_certs:
                 raise RuntimeError(f"split {sname} signer mismatch: {sorted(scerts)} vs {sorted(base_certs)}")
             log(f"split signer SHA-256 OK: {sname}")
