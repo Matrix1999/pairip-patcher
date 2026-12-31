@@ -7,6 +7,7 @@ __pycache__/
 portable-app/build/
 *.apk
 *.apks
+!portable-app/PairIPPatcher-portable.apk
 reseam-runtime.jar
 
 # Local work / scratch
