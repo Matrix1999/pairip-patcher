@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Build outputs
+portable-app/build/
+*.apk
+*.apks
+
+# Local work / scratch
+baseline-work/
+delta-lib/
+deltatool/
+
+# OS
+.DS_Store

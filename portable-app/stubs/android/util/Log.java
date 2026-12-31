@@ -1,0 +1,4 @@
+package android.util;
+public class Log {
+    public static int e(String tag, String msg, Throwable tr) { return 0; }
+}
