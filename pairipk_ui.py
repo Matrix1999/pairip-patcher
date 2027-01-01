@@ -893,6 +893,11 @@ def prepare_reseam_input(input_copy, kind, log):
 
     edited = axml_edit.strip_nested_pairip(manifest)
     play_vm = _dex_has(base_src, PLAY_VM_KEY_METHOD)
+    if play_vm:
+        # removePairip kills the PairIP VM but leaves the manifest factory hooked
+        # to KeyImportAppComponentFactory, which bounces to Play for the missing
+        # VM key. Restore the stock factory so the app starts after killVM.
+        edited = axml_edit.rewrite_pairip_factory(edited)
 
     if edited != manifest:
         mpath = tmpdir / "prepare-manifest.bin"
@@ -918,9 +923,10 @@ def prepare_reseam_input(input_copy, kind, log):
 
     if play_vm:
         log("Play-managed Pairip VM key present (isEncryptionKeyPresent); 'Keep the Pairip "
-            "VM' refuses such apps -> removing Pairip instead")
-        return [PATCH_REMOVE_PAIRIP, PATCH_IDENTITY_CRISIS, PATCH_SPOOF_APK_ACCESS]
-    return [PAIRIP_PATCH]
+            "VM' refuses such apps -> removing Pairip (killVM) and restoring stock "
+            "appComponentFactory instead")
+        return [PATCH_REMOVE_PAIRIP, PATCH_IDENTITY_CRISIS, PATCH_SPOOF_APK_ACCESS], True
+    return [PAIRIP_PATCH], False
 
 
 def job_thread(job):
@@ -988,7 +994,7 @@ def job_thread(job):
         reseam_out = jdir / ("reseam-out.apks" if kind == "apks" else "reseam-out.apk")
         env = main_env()
         stage_reseam_runtime(env, log)
-        enables = prepare_reseam_input(input_copy, kind, log)
+        enables, play_vm = prepare_reseam_input(input_copy, kind, log)
         cmd = [
             RESEAM, "patch", str(input_copy),
             "--bundle", str(BUNDLE),
@@ -997,6 +1003,8 @@ def job_thread(job):
         ]
         for patch_id in enables:
             cmd += ["--enable", patch_id]
+        if play_vm:
+            cmd += ["--option", PATCH_REMOVE_PAIRIP + ".killVM=true"]
         cmd += ["--output", str(reseam_out)]
         log("$ " + " ".join(cmd))
         proc = subprocess.Popen(
@@ -1043,6 +1051,10 @@ def job_thread(job):
                         extract_zip_entry(z, n, out_p)
                         splits[Path(n).name] = out_p
         log(f"reseam base: {fmt_size(reseam_base.stat().st_size)}; splits: {', '.join(splits) or '(none)'}")
+        if play_vm:
+            import dex_patch
+            stats = dex_patch.patch_apk(reseam_base, log)
+            log(f"dex reflection stubs patched: {len(stats)}")
 
         # stage working base for MT Manager
         work_shared = SHARED_WORK / jid

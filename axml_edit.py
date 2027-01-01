@@ -261,6 +261,196 @@ def strip_nested_pairip(manifest_bytes):
     return bytes(out)
 
 
+PAIRIP_FACTORY = "com.pairip.vmencryption.KeyImportAppComponentFactory"
+SAFE_FACTORY = "androidx.core.app.CoreComponentFactory"
+
+
+def _encode_pool_string(s, is_utf8):
+    if is_utf8:
+        raw = s.encode("utf-8")
+        clen = len(s)
+        blen = len(raw)
+        out = bytearray()
+        if clen > 0x7F:
+            out += bytes([(clen >> 8) | 0x80, clen & 0xFF])
+        else:
+            out.append(clen)
+        if blen > 0x7F:
+            out += bytes([(blen >> 8) | 0x80, blen & 0xFF])
+        else:
+            out.append(blen)
+        out += raw + b"\x00"
+        return bytes(out)
+    raw = s.encode("utf-16-le")
+    clen = len(raw) // 2
+    out = bytearray()
+    if clen > 0x7FFF:
+        out += struct.pack("<HH", ((clen >> 16) & 0x7FFF) | 0x8000, clen & 0xFFFF)
+    else:
+        out += struct.pack("<H", clen)
+    out += raw + b"\x00\x00"
+    return bytes(out)
+
+
+def _rewrite_string_pool(buf, pool_off, new_string):
+    """Return (new_buf_without_chunk_size_shift, new_string_index, delta).
+
+    Rebuilds the string pool at pool_off appending new_string when absent.
+    Existing string bytes are copied verbatim; style data is preserved.
+    """
+    chunk_size = _u32(buf, pool_off + 4)
+    string_count = _u32(buf, pool_off + 8)
+    style_count = _u32(buf, pool_off + 12)
+    flags = _u32(buf, pool_off + 16)
+    strings_start = _u32(buf, pool_off + 20)
+    styles_start = _u32(buf, pool_off + 24)
+    header_size = _u16(buf, pool_off + 2)
+    is_utf8 = bool(flags & UTF8_FLAG)
+
+    strings = parse_string_pool(buf, pool_off)
+    try:
+        idx = strings.index(new_string)
+        return bytes(buf), idx, 0
+    except ValueError:
+        pass
+    idx = string_count
+
+    old_offsets_base = pool_off + header_size
+    old_data_base = pool_off + strings_start
+    # raw string bytes span from first offset to styles/end of chunk
+    data_end_abs = pool_off + chunk_size
+    if style_count:
+        data_end_abs = pool_off + styles_start
+    raw_blob = bytearray()
+    old_soffs = [_u32(buf, old_offsets_base + i * 4) for i in range(string_count)]
+    new_soffs = []
+    for i in range(string_count):
+        start = old_data_base + old_soffs[i]
+        if i + 1 < string_count:
+            end = old_data_base + old_soffs[i + 1]
+        else:
+            end = data_end_abs
+        new_soffs.append(len(raw_blob))
+        raw_blob += buf[start:end]
+    new_soffs.append(len(raw_blob))
+    raw_blob += _encode_pool_string(new_string, is_utf8)
+
+    new_string_count = string_count + 1
+    new_strings_start = header_size + 4 * new_string_count + 4 * style_count
+    new_strings_start = (new_strings_start + 3) & ~3
+
+    style_offs_raw = b""
+    style_blob = b""
+    if style_count:
+        old_style_offs = bytes(buf[old_offsets_base + 4 * string_count:
+                                   old_offsets_base + 4 * string_count + 4 * style_count])
+        style_offs_raw = old_style_offs
+        style_blob = bytes(buf[pool_off + styles_start:pool_off + chunk_size])
+
+    body = bytearray()
+    body += struct.pack("<HHIIIIII", RES_STRING_POOL, header_size,
+                        new_strings_start + len(raw_blob) + len(style_offs_raw) + len(style_blob),
+                        new_string_count, style_count, flags,
+                        new_strings_start, 0)
+    for so in new_soffs:
+        body += struct.pack("<I", so)
+    body += style_offs_raw
+    while len(body) < new_strings_start:
+        body += b"\x00"
+    body += raw_blob
+    new_styles_start = new_strings_start + len(raw_blob)
+    new_chunk_size = new_styles_start + len(style_offs_raw) + len(style_blob)
+    # fix header fields now that styles_start is known
+    struct.pack_into("<I", body, 4, new_chunk_size)
+    struct.pack_into("<I", body, 24, new_styles_start if style_count else 0)
+    if style_count:
+        # style offsets are indexes into the style blob; unchanged
+        body += style_blob
+    # pad chunk size to 4 bytes (raw_blob ends on even/4 boundary normally)
+    pad = (-len(body)) & 3
+    if pad:
+        body += b"\x00" * pad
+    struct.pack_into("<I", body, 4, len(body))
+
+    delta = len(body) - chunk_size
+    out = bytearray()
+    out += buf[:pool_off]
+    out += body
+    out += buf[pool_off + chunk_size:]
+    return bytes(out), idx, delta
+
+
+def rewrite_pairip_factory(manifest_bytes, value=SAFE_FACTORY):
+    """Replace application/@android:appComponentFactory with `value`.
+
+    pairip's removePairip patch strips the PairIP VM classes and components but
+    leaves the KeyImportAppComponentFactory hook in the manifest. Without the
+    Play-managed keystore alias that factory swaps in a placeholder app/activity
+    that prompts Play for the VM key and bounces to the Play Store. Rewrite the
+    manifest attribute to the stock CoreComponentFactory so the app starts
+    normally after the VM is killed.
+    """
+    buf = bytes(manifest_bytes)
+    strings, scan_off, file_end = _xml_scan_start(buf)
+    cur = strings.index(value) if value in strings else None
+    if cur is None:
+        buf, cur, delta = _rewrite_string_pool(buf, 8, value)
+        if delta:
+            # chunks after the string pool shifted; update XML total size and rescan
+            b = bytearray(buf)
+            struct.pack_into("<I", b, 4, len(b))
+            buf = bytes(b)
+        strings, scan_off, file_end = _xml_scan_start(buf)
+
+    out = bytearray(buf)
+    found = False
+    for off, t, hs, sz in _iter_chunks(out, scan_off, file_end):
+        if t != RES_XML_START_ELEMENT:
+            continue
+        name_idx = _u32(out, off + 8 + 12)
+        if _resolve(strings, name_idx) != "application":
+            continue
+        body = off + 8
+        attr_start = _u16(out, body + 16)
+        attr_size = _u16(out, body + 18)
+        attr_count = _u16(out, body + 20)
+        a0 = off + 16 + attr_start
+        target = None
+        for i in range(attr_count):
+            a = a0 + i * attr_size
+            a_name = _u32(out, a + 4)
+            if _resolve(strings, a_name) == "appComponentFactory":
+                target = a
+                break
+        if target is not None:
+            # raw string index (or 0xFFFFFFFF) + typed value (TYPE_STRING)
+            raw = _u32(out, target + 8)
+            if raw != 0xFFFFFFFF:
+                struct.pack_into("<I", out, target + 8, cur)
+            out[target + 15] = 0x03
+            struct.pack_into("<I", out, target + 16, cur)
+            found = True
+            break
+        # attribute missing: append a new android:appComponentFactory entry
+        ns_idx = strings.index(ANDROID_URI) if ANDROID_URI in strings else 0xFFFFFFFF
+        name_str_idx = strings.index("appComponentFactory")
+        entry = struct.pack("<IIIHBBI", ns_idx, name_str_idx, cur, 8, 0, 0x03, cur)
+        if len(entry) != attr_size:
+            entry = entry.ljust(attr_size, b"\x00")
+        insert_at = a0 + attr_count * attr_size
+        out[insert_at:insert_at] = entry
+        struct.pack_into("<H", out, body + 20, attr_count + 1)
+        struct.pack_into("<I", out, off + 4, sz + len(entry))
+        struct.pack_into("<I", out, 4, len(out))
+        found = True
+        break
+
+    if not found:
+        raise AxmlError("no <application> element in manifest")
+    struct.pack_into("<I", out, 4, len(out))
+    return bytes(out)
+
+
 if __name__ == "__main__":
     import sys
     data = open(sys.argv[1], "rb").read()
