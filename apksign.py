@@ -26,7 +26,11 @@ GX = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
 GY = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
 G = (GX, GY)
 
+ALG_RSA_PKCS1_SHA256 = 0x0103
 ALG_ECDSA_SHA256 = 0x0201
+RSA_OID_TLV = bytes.fromhex("06092a864886f70d010101")
+EC_OID_TLV = bytes.fromhex("06072a8648ce3d0201")
+RSA_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 V2_BLOCK_ID = 0x7109871A
 V3_BLOCK_ID = 0xF05368C0
 PADDING_BLOCK_ID = 0x42726577
@@ -89,6 +93,60 @@ def _parse_ec_pkcs8(data):
     return d
 
 
+def _parse_rsa_pkcs8(data):
+    tag, body, _ = _der_tlv(data, 0)
+    if tag != 0x30:
+        raise SignError("PKCS8 is not a SEQUENCE")
+    pos = 0
+    tag, _version, pos = _der_tlv(body, pos)
+    if tag != 0x02:
+        raise SignError("PKCS8 version missing")
+    tag, alg, pos = _der_tlv(body, pos)
+    if tag != 0x30 or not alg.startswith(RSA_OID_TLV):
+        raise SignError("PKCS8 RSA algorithm missing")
+    tag, key_octets, pos = _der_tlv(body, pos)
+    if tag != 0x04:
+        raise SignError("PKCS8 key is not an OCTET STRING")
+    tag, rsa_key, _ = _der_tlv(key_octets, 0)
+    if tag != 0x30:
+        raise SignError("RSA private key is not a SEQUENCE")
+    rp = 0
+    integers = []
+    while rp < len(rsa_key) and len(integers) < 4:
+        itag, ival, rp = _der_tlv(rsa_key, rp)
+        if itag != 0x02:
+            raise SignError("RSA private key integer missing")
+        integers.append(int.from_bytes(ival, "big"))
+    if len(integers) < 4:
+        raise SignError("RSA private key is truncated")
+    _version, n, e, d = integers[:4]
+    if n <= 0 or e <= 1 or d <= 0:
+        raise SignError("RSA private key out of range")
+    return {"key_type": "rsa", "n": n, "e": e, "d": d}
+
+
+def _parse_pkcs8_private_key(data):
+    # Peek at the AlgorithmIdentifier so EC and RSA share the PKCS#8 wrapper.
+    try:
+        tag, body, _ = _der_tlv(data, 0)
+        if tag != 0x30:
+            raise SignError("PKCS8 is not a SEQUENCE")
+        pos = 0
+        tag, _version, pos = _der_tlv(body, pos)
+        tag, alg, pos = _der_tlv(body, pos)
+        if tag != 0x30:
+            raise SignError("PKCS8 algorithm missing")
+        if alg.startswith(RSA_OID_TLV):
+            return _parse_rsa_pkcs8(data)
+        if alg.startswith(EC_OID_TLV):
+            return {"key_type": "ec", "d": _parse_ec_pkcs8(data)}
+        raise SignError("unsupported private key algorithm (need EC P-256 or RSA)")
+    except SignError:
+        raise
+    except Exception as e:
+        raise SignError(f"malformed PKCS8 private key: {e}")
+
+
 def _parse_cert(data):
     tag, cert_body, _ = _der_tlv(data, 0)
     if tag != 0x30:
@@ -124,7 +182,34 @@ def _parse_cert(data):
     t, bitstr, q = _der_tlv(spki, q)
     if t != 0x03 or len(bitstr) < 2 or bitstr[0] != 0:
         raise SignError("SPKI bit string malformed")
-    point = bitstr[1:]
+    public_key_der = bitstr[1:]
+
+    if alg.startswith(RSA_OID_TLV):
+        t, rsa_pub, _ = _der_tlv(public_key_der, 0)
+        if t != 0x30:
+            raise SignError("RSA public key is not a SEQUENCE")
+        rp = 0
+        t, n_bytes, rp = _der_tlv(rsa_pub, rp)
+        if t != 0x02:
+            raise SignError("RSA modulus missing")
+        t, e_bytes, rp = _der_tlv(rsa_pub, rp)
+        if t != 0x02:
+            raise SignError("RSA exponent missing")
+        n = int.from_bytes(n_bytes, "big")
+        e = int.from_bytes(e_bytes, "big")
+        if n <= 0 or e <= 1:
+            raise SignError("RSA public key out of range")
+        return {
+            "cert_der": data,
+            "spki": spki_raw,
+            "key_type": "rsa",
+            "pub": (n, e),
+        }
+
+    if not alg.startswith(EC_OID_TLV):
+        raise SignError("unsupported public key algorithm (need EC P-256 or RSA)")
+
+    point = public_key_der
     if len(point) == 65 and point[0] == 0x04:
         qx = int.from_bytes(point[1:33], "big")
         qy = int.from_bytes(point[33:65], "big")
@@ -136,19 +221,37 @@ def _parse_cert(data):
             qy = P - qy
     else:
         raise SignError("unsupported EC public key encoding")
-    return {"cert_der": data, "spki": spki_raw, "pub": (qx, qy)}
+    return {
+        "cert_der": data,
+        "spki": spki_raw,
+        "key_type": "ec",
+        "pub": (qx, qy),
+    }
 
 
 def load_key(key_path, cert_path):
     key_data = Path(key_path).read_bytes()
     cert_data = Path(cert_path).read_bytes()
-    priv = _parse_ec_pkcs8(key_data)
+    priv = _parse_pkcs8_private_key(key_data)
     cinfo = _parse_cert(cert_data)
-    # confirm private key matches certificate public point
-    px, py = _ec_mul(priv, G)
-    if (px, py) != cinfo["pub"]:
-        raise SignError("private key does not match certificate public key")
-    cinfo["priv"] = priv
+    if priv["key_type"] != cinfo["key_type"]:
+        raise SignError(
+            f"private key type {priv['key_type']} does not match certificate {cinfo['key_type']}"
+        )
+    if priv["key_type"] == "ec":
+        # confirm private scalar matches certificate public point
+        px, py = _ec_mul(priv["d"], G)
+        if (px, py) != cinfo["pub"]:
+            raise SignError("private key does not match certificate public key")
+        cinfo["priv"] = priv["d"]
+    else:
+        n, e = cinfo["pub"]
+        if priv["n"] != n or priv["e"] != e:
+            raise SignError("RSA private key does not match certificate public key")
+        # Cheap RSA consistency check: m^ed == m mod n.
+        if pow(pow(0x123456789ABCDEF, e, n), priv["d"], n) != 0x123456789ABCDEF % n:
+            raise SignError("RSA private key failed consistency check")
+        cinfo["priv"] = priv["d"]
     cinfo["cert_sha256"] = hashlib.sha256(cert_data).hexdigest()
     return cinfo
 
@@ -255,6 +358,32 @@ def ecdsa_verify(pub, message, der_sig):
     return pt[0] % N == r
 
 
+def rsa_pkcs1_sign(d, n, message):
+    digest = hashlib.sha256(message).digest()
+    t = RSA_SHA256_DIGEST_INFO + digest
+    k = (n.bit_length() + 7) // 8
+    pad_len = k - len(t) - 3
+    if pad_len < 8:
+        raise SignError("RSA modulus too short for PKCS#1 v1.5 SHA-256")
+    em = b"\x00\x01" + (b"\xff" * pad_len) + b"\x00" + t
+    signature = pow(int.from_bytes(em, "big"), d, n)
+    return signature.to_bytes(k, "big")
+
+
+def rsa_pkcs1_verify(n, e, message, signature):
+    k = (n.bit_length() + 7) // 8
+    if len(signature) != k or not (0 < int.from_bytes(signature, "big") < n):
+        return False
+    digest = hashlib.sha256(message).digest()
+    t = RSA_SHA256_DIGEST_INFO + digest
+    pad_len = k - len(t) - 3
+    if pad_len < 8:
+        return False
+    expected = b"\x00\x01" + (b"\xff" * pad_len) + b"\x00" + t
+    recovered = pow(int.from_bytes(signature, "big"), e, n).to_bytes(k, "big")
+    return hmac.compare_digest(recovered, expected)
+
+
 # ---------------------------------------------------------------------------
 # APK digest + signing block
 # ---------------------------------------------------------------------------
@@ -296,21 +425,32 @@ def _parse_eocd(data):
 
 
 def _make_signer_blocks(digest, keyinfo, min_sdk, max_sdk):
-    alg_bytes = struct.pack("<I", ALG_ECDSA_SHA256)
+    if keyinfo.get("key_type") == "rsa":
+        alg_id = ALG_RSA_PKCS1_SHA256
+        _n, _e = keyinfo["pub"]
+
+        def sign_message(message):
+            return rsa_pkcs1_sign(keyinfo["priv"], _n, message)
+    else:
+        alg_id = ALG_ECDSA_SHA256
+
+        def sign_message(message):
+            return ecdsa_sign(keyinfo["priv"], message)
+
+    alg_bytes = struct.pack("<I", alg_id)
     cert_der = keyinfo["cert_der"]
     spki = keyinfo["spki"]
-    priv = keyinfo["priv"]
     digests_seq = _lp(_lp(alg_bytes + _lp(digest)))
     certs_seq = _lp(_lp(cert_der))
     attrs_seq = _lp(b"")
 
     v2_sd = digests_seq + certs_seq + attrs_seq
-    v2_sig = ecdsa_sign(priv, v2_sd)
+    v2_sig = sign_message(v2_sd)
     v2_signer = _lp(v2_sd) + _lp(_lp(alg_bytes + _lp(v2_sig))) + _lp(spki)
     v2_block = _lp(_lp(v2_signer))
 
     v3_sd = digests_seq + certs_seq + struct.pack("<II", min_sdk, max_sdk) + attrs_seq
-    v3_sig = ecdsa_sign(priv, v3_sd)
+    v3_sig = sign_message(v3_sd)
     v3_signer = (
         _lp(v3_sd)
         + struct.pack("<II", min_sdk, max_sdk)
@@ -449,10 +589,10 @@ def _verify_scheme_block(block_value, scheme, digest, keyinfo=None, check_key=Tr
             dig, ep = _read_lp(entry, 4)
             if ep != len(entry):
                 raise SignError("digest entry has trailing bytes")
-            if alg == ALG_ECDSA_SHA256:
+            if alg in (ALG_ECDSA_SHA256, ALG_RSA_PKCS1_SHA256):
                 found_digest = dig
         if found_digest is None:
-            raise SignError("signer has no ECDSA-SHA256 digest")
+            raise SignError("signer has no supported SHA-256 digest")
         if found_digest != digest:
             raise SignError(f"v{scheme} content digest mismatch")
 
@@ -479,12 +619,22 @@ def _verify_scheme_block(block_value, scheme, digest, keyinfo=None, check_key=Tr
             if ep != len(entry):
                 raise SignError("signature entry has trailing bytes")
             if alg == ALG_ECDSA_SHA256:
+                if cinfo.get("key_type") != "ec":
+                    raise SignError(f"v{scheme} EC signature does not match certificate key")
                 if ecdsa_verify(cinfo["pub"], sd, sig):
                     sig_ok = True
                 else:
-                    raise SignError(f"v{scheme} signature verification failed")
+                    raise SignError(f"v{scheme} ECDSA signature verification failed")
+            elif alg == ALG_RSA_PKCS1_SHA256:
+                if cinfo.get("key_type") != "rsa":
+                    raise SignError(f"v{scheme} RSA signature does not match certificate key")
+                n, e = cinfo["pub"]
+                if rsa_pkcs1_verify(n, e, sd, sig):
+                    sig_ok = True
+                else:
+                    raise SignError(f"v{scheme} RSA signature verification failed")
         if not sig_ok:
-            raise SignError(f"v{scheme} has no ECDSA-SHA256 signature")
+            raise SignError(f"v{scheme} has no supported SHA-256 signature")
         verified.append(cert_sha)
     return verified
 

@@ -4,7 +4,7 @@ On-device pipeline for patching PairIP / IdentityCrisis-protected Android apps w
 
 Two frontends share the same pipeline:
 
-- **Standalone Android app** — `portable-app/PairIPPatcher-portable.apk` (v1.8). Self-contained: bundles Python, a trimmed Java runtime, reseam, the patch bundle, signing/delta helpers, and a local WebView UI. No Termux or external toolchain on the target device.
+- **Standalone Android app** — `portable-app/PairIPPatcher-portable.apk` (v1.9). Self-contained: bundles Python, a trimmed Java runtime, reseam, the patch bundle, signing/delta helpers, and a local WebView UI. No Termux or external toolchain on the target device.
 - **Termux / Linux CLI** — `finalize-pairip-apks.py`, `pairipk_ui.py`, and `apks2apk.py`. Use your own installed Python, Java, `zipalign`, and `apksigner`.
 
 ## Features
@@ -12,6 +12,7 @@ Two frontends share the same pipeline:
 - Runs reseam 1.8.2 with the fixed `identity-crisis` 1.9.0 bundle. Apps whose Pairip VM key is Play-managed are detected via `isEncryptionKeyPresent`: `pairipVmIntegrity` refuses to keep such a VM, so the pipeline switches to `removePairip` with `killVM=true` + `identityCrisis` + `spoofApkFileAccess`. For those jobs it also rewrites the manifest `appComponentFactory` from `com.pairip.vmencryption.KeyImportAppComponentFactory` to `androidx.core.app.CoreComponentFactory` (so the app no longer bounces to the Play Store for the missing VM key) and patches the remaining virtualized reflection stubs in place (`dex_patch.py`: super/hook-helper delegation, `App.onCreate` field-init call, null-binder returns, `return-void`; no new dex IDs, checksum/signature refreshed).
 - Prepares the reseam input first: strips pairip components nested inside other pairip components from the base manifest (their deletion order otherwise dead-handles the child element) and re-signs the edited base, since `spoofApkFileAccess` requires the input to still match its signature.
 - Local web UI (`ThreadingHTTPServer`, stdlib only) for selecting/uploading an original `.apks` or `.apk`, waiting for the reseam baseline, downloading `base.apk`, attaching the MT-edited base, and downloading the result.
+- The UI can import a custom signer directly: choose an unencrypted EC P-256 or RSA PKCS#8 `.pk8` key plus matching X.509 DER `.der` certificate. The pair is validated before activation, stored outside the extracted payload in `Download/PairIPPatcher/keys/`, and used for the base, splits, and merged APK; the built-in key can be restored with one click.
 - Regenerates the `assets/IdentityCrisis` GDIFF delta from the edited base against the untouched pristine original.
 - Preserves baseline ZIP layout, entry order, compression, and non-signature `META-INF` metadata; rejects deleted baseline entries.
 - Allocates new dex payloads into the next contiguous `classesN.dex` slots and validates DEX headers and the 64K method-id limit.
@@ -34,10 +35,11 @@ Two frontends share the same pipeline:
 1. Install `portable-app/PairIPPatcher-portable.apk` on the device (allow "install unknown apps" if prompted).
 2. Open **PairIP Patcher**. On first launch it extracts the runtime (~85 MB) to the app's private files directory (`/data/data/com.pairipk.portable/files/runtime`). Grant storage permission when asked.
 3. The app starts its local Python server and opens the patcher UI in a WebView.
-4. Select or upload the pristine original `.apks` / `.apk`. Wait for reseam to produce the baseline.
-5. Download `base.apk`, edit it in MT Manager, and save the edited copy. Keep all baseline entries; do not edit or delete `assets/IdentityCrisis`, `assets/IdentityCrisis.config.*`, `lib/<abi>/libIdentityCrisis.so`, or the extension dex files.
-6. Upload or select the edited `base.apk` in the app and finalize.
-7. Download **single APK** or **patched APKS**.
+4. Optional: open the **Signing key** card, choose your `.pk8` private key and matching `.der` certificate, then tap **Import PK8 + DER**. Leave it untouched to use the built-in reseam key.
+5. Select or upload the pristine original `.apks` / `.apk`. Wait for reseam to produce the baseline.
+6. Download `base.apk`, edit it in MT Manager, and save the edited copy. Keep all baseline entries; do not edit or delete `assets/IdentityCrisis`, `assets/IdentityCrisis.config.*`, `lib/<abi>/libIdentityCrisis.so`, or the extension dex files.
+7. Upload or select the edited `base.apk` in the app and finalize.
+8. Download **single APK** or **patched APKS**.
 
 Outputs are written to:
 
@@ -51,19 +53,73 @@ Working files live under `/sdcard/Download/PairIPPatcher/work/<job>/`, and scan 
 | Property | Value |
 |---|---|
 | Package | `com.pairipk.portable` |
-| Version | 1.8 (versionCode 9, payload version 8) |
+| Version | 1.9 (versionCode 10, payload version 9) |
 | File | `portable-app/PairIPPatcher-portable.apk` (tracked in this repo) |
-| Size | 43,255,463 bytes |
-| MD5 | `141df47c43919af57b72c31c9a816efd` |
-| SHA-256 | `ec11130fbf586ff4ec356de6855b3803948a65eafbefcb572fb5ba979d12d574` |
-| GitHub release | [`v1.8`](https://github.com/itsnomy/pairip-patcher/releases/tag/v1.8) |
+| Size | 43,259,559 bytes |
+| MD5 | `3e87bbb43635947d301018e2375f7303` |
+| SHA-256 | `a3f2bdd0c67a90a82e380ec25298543a76cc5b3623113faf172dd5c5b265b5c3` |
+| GitHub release | v1.9 pending (local build; push/release requires GitHub auth) |
 | Min SDK / target SDK | 24 / 28 |
 | ABI | arm64-v8a only |
 | Icon | adaptive (`mipmap-anydpi-v26`) + legacy PNG fallbacks for every density, generated by `portable-app/gen_icon.py` |
 | Signing | APK Signature Scheme v2 + v3, v1 disabled |
 | Signer cert SHA-256 | `2f08fb07aa9600cfacc474e6f6a3ca86b611f11bcd476cb1c241ab8607e570f7` |
 
-Outputs are signed with the persistent reseam key (`reseam-files/patched.pk8` + `patched.der`). Android will not update over a store-installed copy signed with a different certificate; uninstall the existing app first (this clears its data), or reuse the same key for in-place updates.
+Outputs are signed with the persistent reseam key (`reseam-files/patched.pk8` + `patched.der`) unless a custom key is imported in the UI. Android will not update over a store-installed copy signed with a different certificate; uninstall the existing app first (this clears its data), or reuse the same key for in-place updates.
+
+### Import a custom signing key
+
+The **Signing key** card at the top of the web UI accepts two files:
+
+- `*.pk8` — unencrypted EC P-256 or RSA private key in PKCS#8 DER format.
+- `*.der` — the matching X.509 certificate in DER format.
+
+The server validates that the private key and certificate match and that the pure-Python signer can parse them before replacing the active key. The imported files are written atomically to:
+
+```text
+/sdcard/Download/PairIPPatcher/keys/custom.pk8
+/sdcard/Download/PairIPPatcher/keys/custom.der
+```
+
+If shared storage is unavailable, the same `keys/` directory is created under the app's fallback `PairIPPatcher` root. This directory is outside the extracted payload, so upgrading the portable APK and re-extracting payload version 9 does not remove the key. **Restore built-in key** deletes the two custom files and immediately returns to `reseam-files/patched.pk8` + `patched.der`.
+
+Generate a compatible EC P-256 pair with OpenSSL:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out custom.key
+openssl pkcs8 -topk8 -nocrypt -in custom.key -outform DER -out custom.pk8
+openssl req -x509 -new -key custom.key -out custom.crt -days 10000 -subj "/CN=PairIPK custom"
+openssl x509 -in custom.crt -outform DER -out custom.der
+```
+
+For RSA instead:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out custom.key
+openssl pkcs8 -topk8 -nocrypt -in custom.key -outform DER -out custom.pk8
+openssl req -x509 -new -key custom.key -out custom.crt -days 10000 -subj "/CN=PairIPK custom"
+openssl x509 -in custom.crt -outform DER -out custom.der
+```
+
+For an existing JKS/PKCS#12 key, export/convert it to unencrypted PKCS#8 DER and DER certificate first. The bundled pure-Python signer supports EC P-256 and RSA (PKCS#1 v1.5 + SHA-256) for both v2 and v3; the Termux `apksigner` CLI path also accepts other schemes/key types supported by apksigner.
+
+The import API is also scriptable:
+
+```sh
+python3 - <<'PY'
+import base64, json, urllib.request
+body = json.dumps({
+    "key_b64": base64.b64encode(open("custom.pk8", "rb").read()).decode(),
+    "cert_b64": base64.b64encode(open("custom.der", "rb").read()).decode(),
+}).encode()
+req = urllib.request.Request(
+    "http://127.0.0.1:8787/api/signing-key/import",
+    data=body, headers={"Content-Type": "application/json"}, method="POST")
+print(urllib.request.urlopen(req).read().decode())
+PY
+```
+
+`GET /api/signing-key` reports the active source, certificate SHA-256, and paths; `POST /api/signing-key/reset` removes the imported pair.
 
 ### What is bundled in the APK
 
@@ -290,10 +346,11 @@ For split apps, `assets/IdentityCrisis.<split_name>` deltas are stored in the ba
 
 ### Signing and alignment
 
-- Key: `reseam-files/patched.pk8` (EC P-256), certificate: `reseam-files/patched.der`.
+- Default key: `reseam-files/patched.pk8` (EC P-256), certificate: `reseam-files/patched.der`.
+- UI override: validated `keys/custom.pk8` + `keys/custom.der` under `PAIRIPK_SHARED_ROOT` (normally `/sdcard/Download/PairIPPatcher/keys/`) wins over the bundled default.
 - Java keystore export: `reseam-files/patched.jks`, alias `reseam`, store password `pairipk` (JKS, EC key + self-signed cert, SHA-256 `2f08fb07…e570f7`).
-- Certificate SHA-256: `2f08fb07aa9600cfacc474e6f6a3ca86b611f11bcd476cb1c241ab8607e570f7`.
-- v1 signatures are stripped/disabled; all components share one signer.
+- Default certificate SHA-256: `2f08fb07aa9600cfacc474e6f6a3ca86b611f11bcd476cb1c241ab8607e570f7`; imported keys have their own fingerprint shown in the UI and result table.
+- v1 signatures are stripped/disabled; all components in one job share the active signer.
 - `--alignment-preserved true` is mandatory so signing does not shift the delta-covered prefix.
 - Do not re-run `zipalign` after replacing the IdentityCrisis payload.
 - The portable app signs v2 + v3 with the pure-Python `apksign.py`; the Termux CLI finalizer signs v2 with `apksigner`.
@@ -401,12 +458,15 @@ Earlier v1.4 payload validation on host with a clean environment and no `LD_LIBR
 - The v1.6 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.6 / versionCode 7.
 - The v1.7 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.7 / versionCode 8.
 - The v1.8 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.8 / versionCode 9.
+- The v1.9 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.9 / versionCode 10 / payload version 9.
 
 The portable v1.6 change: the jlinked JRE now carries `jdk.crypto.ec` (SunEC, +109 KB). Reproduced on host with an EC P-256-signed APK: the v1.5 JRE (`java.base` only) failed inside `spoofApkFileAccess` → `Malformed public key: java.security.NoSuchAlgorithmException: EC KeyFactory not available`; the v1.6 payload JRE lists `jdk.crypto.ec@21.0.13.1` and patches the same APK with `failed=0`.
 
 The portable v1.7 change fixes the Play Store redirect on Play-managed PairIP VM apps. Root cause: `removePairip` leaves the manifest `android:appComponentFactory="com.pairip.vmencryption.KeyImportAppComponentFactory"`; without the Play-managed VM key that factory starts a placeholder activity that asks Play for the key. `prepare_reseam_input` now rewrites the factory to `androidx.core.app.CoreComponentFactory` before re-signing, `removePairip` runs with `killVM=true`, and `dex_patch.py` rewrites the 16 surviving PairIP reflection stubs (which would otherwise NPE invoking a null `java.lang.reflect.Method`) in place. Validated end-to-end on host against `Mojo_3.32.1.apks`: manifest `application` is `video.mojo.app.App` with the stock factory, no `com.pairip.*` components remain, 16/16 stubs patched with valid dex checksums, and both the `.apks` and merged single `.apk` verify v3 and pass `zipalign -P 16 4` with byte-exact IdentityCrisis reconstruction (`equal=true`).
 
 The portable v1.8 change fixes the Mojo crash-on-start after v1.7. Two causes: (1) `apk_merge.py` only copied split `res/` and `lib/` entries, dropping all 3,591 split assets (`assets/mojo_data/*` templates/effects/fonts and `assets/musics/*`, ~144 MB raw); the single APK now merges split `assets/*` and other non-manifest payloads too. (2) The `App.onCreate` PairIP stub had been replaced with only `invoke-super Lmg6.onCreate()`; `dex_patch.py` now also performs `iget-object v0, App.f` and `invoke-virtual Lnl8.a()` inside the 16-unit budget, restoring `Nope.init`/engine initialization after Hilt field injection. Validated end-to-end on host against `Mojo_3.32.1.apks`: merged single APK has 6,207 entries including all 3,591 split assets, `App.onCreate` is `invoke-super` + `App.f` + `Lnl8.a()` + `return-void`, 16/16 stubs patched, v3 signature and `zipalign -P 16 4` pass, and IdentityCrisis reconstruction is `size=83578912 crc=26eee3c equal=true`.
+
+The portable v1.9 change adds the **Signing key** card and `/api/signing-key*` endpoints. The active signer resolves to `keys/custom.pk8` + `keys/custom.der` when both files parse and match, otherwise the bundled default key. `apksign.py` now accepts both EC P-256 and RSA PKCS#8/DER pairs. Finalize snapshots the active key/cert into the job work directory and passes that same pair to base, split, and merged-single APK signing, so a key import/reset during signing cannot create mixed signers; the merged builder also rejects a single-vs-base certificate mismatch. Host checks covered: default fingerprint `2f08fb07…e570f7`, import of the bundled EC pair into an isolated `PAIRIPK_KEYS_DIR`, rejection of a mismatched pair, HTTP GET/import/reset behavior, EC and RSA temporary APKs signed through `sign_apk()`/`apksign.py`, external `apksigner verify` v2+v3 for both key types, and the packed payload containing the new UI/API, RSA signer, and snapshot wiring. The RSA test key was a JDK-generated 2048-bit key exported to PKCS#8/DER. The Mojo patch/delta path is unchanged from v1.8; key resolution, signing propagation, signer key-type support, and UI/API surface were added.
 
 ## Troubleshooting
 
@@ -421,11 +481,12 @@ The portable v1.8 change fixes the Mojo crash-on-start after v1.7. Two causes: (
 | `invalid or removed XML element` from `removePairip` | A pairip component is nested inside another pairip component, so the parent is deleted before the child. Since v1.5 `prepare_reseam_input` strips those nestings from the base manifest before reseam runs. |
 | `the VM is encrypted with a key only Google Play imports` | The app uses Play-managed Pairip VM encryption; `pairipVmIntegrity` refuses to keep such a VM. Since v1.5 the pipeline detects `isEncryptionKeyPresent` and patches with `removePairip` + `identityCrisis` + `spoofApkFileAccess` instead. |
 | `apksigner verify failed … Missing META-INF/MANIFEST.MF` | The component (e.g. `split_templates`) declares no `uses-sdk`, so apksigner falls back to min SDK 1 and demands a JAR/v1 signature. Since v1.5 verification uses the package's min SDK from the base manifest. |
-| `EC KeyFactory not available` / `Malformed public key` in `spoofApkFileAccess` | The app is signed with an EC/EdDSA key and the bundled JRE lacked SunEC. Since v1.6 the JRE includes `jdk.crypto.ec`; update the portable app and clear its data so payload version 8 re-extracts. |
-| `JVM error: JVM library not found` | Portable mode: bundled JRE missing or not extracted; reinstall/clear app data so payload version 8 re-extracts. Termux: install OpenJDK 21 and check `JAVA_HOME`. |
+| `EC KeyFactory not available` / `Malformed public key` in `spoofApkFileAccess` | The app is signed with an EC/EdDSA key and the bundled JRE lacked SunEC. Since v1.6 the JRE includes `jdk.crypto.ec`; update the portable app and clear its data so payload version 9 re-extracts. |
+| `JVM error: JVM library not found` | Portable mode: bundled JRE missing or not extracted; reinstall/clear app data so payload version 9 re-extracts. Termux: install OpenJDK 21 and check `JAVA_HOME`. |
+| `Import failed: invalid EC P-256/RSA .pk8/.der pair` | The standalone signer requires an unencrypted EC P-256 or RSA PKCS#8 DER key and matching X.509 DER certificate. Convert PEM/JKS/PKCS#12 material to `.pk8` + `.der`; encrypted PKCS#8 keys must be decrypted first. |
 | reseam fails at `load_bundles` on Android | `libtagfree.so` not preloaded, or preload path wrong. Portable mode sets it via `main_env()`; verify the job log and `TAGFREE_LOG`. |
 | `could not locate universal-patches.jar` | Keep `reseam-files/identity-crisis-patched.reseam` next to the finalizer, or pass `--jar` to an extracted `universal-patches.jar`. |
-| `signing key not found` / `signing certificate not found` | Keep `reseam-files/patched.pk8` + `patched.der` next to the finalizer, or pass `--key` + `--cert`. |
+| `signing key not found` / `signing certificate not found` | Keep `reseam-files/patched.pk8` + `patched.der` next to the finalizer, pass `--key` + `--cert`, or import a valid pair in the UI. A broken imported pair is ignored in favor of the default; use **Restore built-in key** to delete it. |
 | `edited base adds root-level dex 'foo.dex'` | Rename to a `classesN.dex` slot or pass the external dex with `--add-dex`. |
 | `not a valid dex file` / `64K limit exceeded` | Invalid or oversized dex payload; rebuild with a valid `dex\n` header and ≤65535 method IDs. |
 | `cannot execute: required file not found` / wrong ELF | Wrong reseam asset ABI. Download the `termux-*` asset matching `uname -m`; Termux builds do not run on desktop Linux. |

@@ -13,6 +13,7 @@ Flow:
 Runs entirely on-device (Python 3 stdlib + already-installed java/apksigner/zipalign/reseam).
 """
 
+import base64
 import hashlib
 import html
 import json
@@ -60,6 +61,11 @@ BUNDLE = ROOT / "reseam-files" / "identity-crisis-patched.reseam"
 TRUST_FILE = ROOT / "reseam-files" / "bundle-signing.pub"
 SIGN_KEY = ROOT / "reseam-files" / "patched.pk8"
 SIGN_CERT = ROOT / "reseam-files" / "patched.der"
+# Imported signing keys live outside the extracted runtime so they survive
+# portable-app payload updates. Only custom.pk8 + custom.der are active.
+KEYS_DIR = Path(os.environ.get("PAIRIPK_KEYS_DIR") or str(SHARED_ROOT / "keys"))
+CUSTOM_SIGN_KEY = KEYS_DIR / "custom.pk8"
+CUSTOM_SIGN_CERT = KEYS_DIR / "custom.der"
 TAGFREE_SO = ROOT / "libtagfree.so"
 TAGFREE_C = ROOT / "tagfree.c"
 DELTA_TOOL = ROOT / "deltatool"
@@ -199,8 +205,81 @@ def run_cmd(cmd, log=None, env=None, timeout=None, cwd=None):
     return proc.returncode, out
 
 
+def _key_cert_sha256(key_path, cert_path):
+    try:
+        import apksign
+        return apksign.load_key(key_path, cert_path).get("cert_sha256")
+    except Exception:
+        return None
+
+
+def active_signing_key():
+    """Return (key_path, cert_path, source, cert_sha256).
+
+    A validated custom.pk8/custom.der pair in KEYS_DIR wins; otherwise the
+    bundled default patched.pk8/patched.der is used.
+    """
+    if CUSTOM_SIGN_KEY.is_file() and CUSTOM_SIGN_CERT.is_file():
+        sha = _key_cert_sha256(CUSTOM_SIGN_KEY, CUSTOM_SIGN_CERT)
+        if sha:
+            return CUSTOM_SIGN_KEY, CUSTOM_SIGN_CERT, "custom", sha
+    sha = _key_cert_sha256(SIGN_KEY, SIGN_CERT)
+    return SIGN_KEY, SIGN_CERT, "default", sha
+
+
+def signing_key_info():
+    key, cert, source, sha = active_signing_key()
+    custom_present = CUSTOM_SIGN_KEY.is_file() and CUSTOM_SIGN_CERT.is_file()
+    return {
+        "source": source,
+        "cert_sha256": sha,
+        "key_path": str(key),
+        "cert_path": str(cert),
+        "custom_present": custom_present,
+    }
+
+
+def import_signing_key(key_bytes, cert_bytes):
+    """Validate an EC P-256 PKCS#8 .pk8 + X.509 .der pair and activate it."""
+    if not key_bytes or not cert_bytes:
+        raise ValueError("both a .pk8 private key and a .der certificate are required")
+    if len(key_bytes) > 64 * 1024 or len(cert_bytes) > 64 * 1024:
+        raise ValueError("key/cert file too large")
+    import apksign
+    KEYS_DIR.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex[:10]
+    tmp_key = KEYS_DIR / f".import-{token}.pk8"
+    tmp_cert = KEYS_DIR / f".import-{token}.der"
+    try:
+        tmp_key.write_bytes(key_bytes)
+        tmp_cert.write_bytes(cert_bytes)
+        try:
+            info = apksign.load_key(tmp_key, tmp_cert)
+        except Exception as e:
+            raise ValueError(f"invalid EC P-256/RSA .pk8/.der pair: {e}")
+        os.replace(tmp_key, CUSTOM_SIGN_KEY)
+        os.replace(tmp_cert, CUSTOM_SIGN_CERT)
+        return {"source": "custom", "cert_sha256": info["cert_sha256"]}
+    finally:
+        for p in (tmp_key, tmp_cert):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def reset_signing_key():
+    for p in (CUSTOM_SIGN_KEY, CUSTOM_SIGN_CERT):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    return signing_key_info()
+
+
 def ensure_tools(log=None):
     """Compile shims / DeltaTool if missing or stale; return (ok, missing_list)."""
+    active_key, active_cert, _source, _sha = active_signing_key()
     if PORTABLE:
         from gdiff import find_pdelta
         missing = []
@@ -208,8 +287,8 @@ def ensure_tools(log=None):
             ("reseam", RESEAM),
             ("bundle", BUNDLE),
             ("bundle trust key", TRUST_FILE),
-            ("signing key", SIGN_KEY),
-            ("signing cert", SIGN_CERT),
+            ("signing key", active_key),
+            ("signing cert", active_cert),
             ("zipalign", ZIPALIGN),
             ("pdelta", find_pdelta()),
             ("libtagfree.so", TAGFREE_SO),
@@ -225,8 +304,8 @@ def ensure_tools(log=None):
         ("reseam", RESEAM),
         ("bundle", BUNDLE),
         ("bundle trust key", TRUST_FILE),
-        ("signing key", SIGN_KEY),
-        ("signing cert", SIGN_CERT),
+        ("signing key", active_key),
+        ("signing cert", active_cert),
         ("apksigner", APKSIGNER),
         ("zipalign", ZIPALIGN),
         ("java", Path(JAVA_HOME) / "bin" / "java"),
@@ -700,11 +779,17 @@ def build_unsigned_base(edited_base, reseam_base, orig_base, work_dir, job):
         return unsigned_apk, delta_bytes, prefix, changed
 
 
-def sign_apk(src, dst, log=None):
+def sign_apk(src, dst, log=None, signer=None):
+    if signer is None:
+        key_path, cert_path, key_source, _key_sha = active_signing_key()
+    else:
+        key_path, cert_path, key_source = signer
+    if log is not None:
+        log(f"signing with {key_source} key: {key_path}")
     if PORTABLE:
         from apksign import sign_apk_file
         try:
-            sign_apk_file(src, dst, SIGN_KEY, SIGN_CERT, min_sdk=28)
+            sign_apk_file(src, dst, key_path, cert_path, min_sdk=28)
         except Exception as e:
             raise RuntimeError(f"sign failed for {Path(src).name}: {e}")
         if not Path(dst).exists() or Path(dst).stat().st_size == 0:
@@ -718,8 +803,8 @@ def sign_apk(src, dst, log=None):
             "--v2-signing-enabled", "true",
             "--v3-signing-enabled", "true",
             "--v4-signing-enabled", "false",
-            "--key", str(SIGN_KEY),
-            "--cert", str(SIGN_CERT),
+            "--key", str(key_path),
+            "--cert", str(cert_path),
             "--out", str(dst),
             str(src),
         ],
@@ -1105,6 +1190,21 @@ def finalize_thread(job, edited_path):
             shutil.rmtree(work)
         work.mkdir(parents=True, exist_ok=True)
 
+        # Snapshot the signer once per finalize job. A key import/reset arriving
+        # while base and splits are being signed must not produce mixed signers.
+        active_key, active_cert, key_source, key_sha = active_signing_key()
+        snap_key = work / "active-signer.pk8"
+        snap_cert = work / "active-signer.der"
+        snap_key.write_bytes(Path(active_key).read_bytes())
+        snap_cert.write_bytes(Path(active_cert).read_bytes())
+        try:
+            os.chmod(snap_key, 0o600)
+            os.chmod(snap_cert, 0o600)
+        except OSError:
+            pass
+        job_signer = (snap_key, snap_cert, key_source)
+        log(f"finalize signer: {key_source} SHA-256 {key_sha} (snapshotted for all components)")
+
         job_set(job, message="Rebuilding base with fresh IdentityCrisis delta…")
         unsigned_base, delta_bytes, prefix, changed = build_unsigned_base(
             edited_path, reseam_base, orig_base, work, job
@@ -1118,7 +1218,7 @@ def finalize_thread(job, edited_path):
         out_dir.mkdir(parents=True, exist_ok=True)
 
         signed_base = out_dir / "base.apk"
-        sign_apk(unsigned_base, signed_base, log=log)
+        sign_apk(unsigned_base, signed_base, log=log, signer=job_signer)
 
         # apksigner must not touch the prefix bytes referenced by the delta
         signed_data = signed_base.read_bytes()
@@ -1140,7 +1240,7 @@ def finalize_thread(job, edited_path):
         for sname in split_files:
             src_split = Path(split_map[sname])
             dst_split = out_dir / sname
-            sign_apk(src_split, dst_split, log=log)
+            sign_apk(src_split, dst_split, log=log, signer=job_signer)
             signed_splits[sname] = dst_split
             log(f"signed split: {sname}")
 
@@ -1241,12 +1341,16 @@ def finalize_thread(job, edited_path):
                     delta_lib=DELTA_LIB,
                     apksigner=APKSIGNER,
                     zipalign=ZIPALIGN,
-                    sign_key=SIGN_KEY,
-                    sign_cert=SIGN_CERT,
+                    sign_key=snap_key,
+                    sign_cert=snap_cert,
                     tmpdir=TMP,
                     log=log,
                     portable=PORTABLE,
                 )
+                if sres.get("cert_sha256") != base_cert:
+                    raise RuntimeError(
+                        f"single APK signer mismatch: {sres.get('cert_sha256')} vs {base_cert}"
+                    )
                 shared_single = SHARED_OUT / single_out.name
                 shutil.copyfile(single_out, shared_single)
                 try:
@@ -1276,6 +1380,7 @@ def finalize_thread(job, edited_path):
             "output_size": size,
             "output_md5": digest,
             "cert_sha256": base_cert,
+            "signer_source": key_source,
             "changed": changed,
             "base_delta_result": base_line,
             "split_verifications": split_verify,
@@ -1410,6 +1515,35 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   <div class="sub">reseam pairipVmIntegrity + IdentityCrisis · MT base edit · delta rebuild · signed APKS</div>
 </header>
 <main>
+<section id="keyCard" class="card">
+  <h2>Signing key</h2>
+  <table class="kv">
+    <tr><td>Active key</td><td><span id="keySource" class="badge">Loading…</span><span id="keyCustomTag" class="badge hidden" style="background:#3d2f12;color:#f0c674">imported</span></td></tr>
+    <tr><td>SHA-256 cert</td><td><code id="keyFp" style="font-size:11.5px">…</code></td></tr>
+    <tr><td>Key files</td><td><code id="keyPaths" style="font-size:10.5px;word-break:break-all">…</code></td></tr>
+  </table>
+  <div class="row" style="margin-top:12px">
+    <input type="file" id="keyFile" accept=".pk8,application/pkcs8,application/octet-stream">
+    <input type="file" id="certFile" accept=".der,.cer,.crt,application/x-x509-ca-cert,application/octet-stream">
+  </div>
+  <div class="row">
+    <button id="btnImportKey" class="primary">Import PK8 + DER</button>
+    <button id="btnResetKey" class="btn hidden" style="background:#7d2a2e">Restore built-in key</button>
+  </div>
+  <div id="keyMsg" class="msg"></div>
+  <details>
+    <summary>Required format</summary>
+    <div style="color:var(--dim);font-size:12.5px;margin-top:7px;line-height:1.55">
+      The standalone signer accepts an unencrypted <b>EC P-256</b> or <b>RSA</b> PKCS#8 DER private key (<code>.pk8</code>)
+      and its matching X.509 DER certificate (<code>.der</code>). The pair is validated before activation and
+      stored in the shared <code>PairIPPatcher/keys/</code> directory (normally <code>Download/PairIPPatcher/keys/</code>),
+      outside the extracted app payload, so payload updates keep it.
+      PEM files can be converted with <code>openssl pkcs8 -topk8 -nocrypt -in key.pem -outform DER -out key.pk8</code>
+      and <code>openssl x509 -in cert.pem -outform DER -out cert.der</code>.
+    </div>
+  </details>
+</section>
+
 <section id="step1" class="card">
   <h2>1 · Select original APKS</h2>
   <div class="row">
@@ -1585,7 +1719,7 @@ function render(job){
         <tr><td>APKS output</td><td><code>${r.output_shared || ''}</code></td></tr>
         <tr><td>APKS size / MD5</td><td>${(r.output_size||0).toLocaleString()} bytes · <code>${r.output_md5 || ''}</code></td></tr>
         ${singleRows}
-        <tr><td>Signer</td><td><code>${r.cert_sha256 || ''}</code> (all components match)</td></tr>
+        <tr><td>Signer</td><td><span class="badge">${r.signer_source === 'custom' ? 'imported key' : 'built-in key'}</span><code>${r.cert_sha256 || ''}</code> (base, splits, and single APK match)</td></tr>
         <tr><td>DEX/entry changes</td><td>${changed.length ? changed.map(x => '<code>'+x+'</code>').join(' ') : '(none detected vs reseam base)'}</td></tr>
         <tr><td>APKS delta rebuild</td><td>base: ${r.base_delta_result || ''}<br>splits: ${splitRows || '(none)'}</td></tr>
         <tr><td>Components</td><td>base.apk${(r.splits||[]).length ? ' + ' + r.splits.join(' + ') : ''}</td></tr>
@@ -1676,6 +1810,91 @@ async function finalizePath(){
     $('step3msg').textContent = 'Finalize failed: ' + e.message;
   } finally { $('btnPathFinalize').disabled = false; }
 }
+function formatFingerprint(hex){
+  if(!hex) return 'unreadable key/certificate pair';
+  return String(hex).toUpperCase().match(/.{1,2}/g).join(':');
+}
+function fileToBase64(file){
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result || '');
+      const i = s.indexOf(',');
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    r.onerror = () => reject(r.error || new Error('file read failed'));
+    r.readAsDataURL(file);
+  });
+}
+async function loadSigningKey(){
+  try {
+    const j = await getJSON('/api/signing-key');
+    const custom = j.source === 'custom';
+    $('keySource').textContent = custom ? 'Custom imported key' : 'Built-in reseam key';
+    $('keyCustomTag').classList.toggle('hidden', !custom);
+    $('keyFp').textContent = formatFingerprint(j.cert_sha256);
+    $('keyFp').title = (j.key_path || '') + '  ·  ' + (j.cert_path || '');
+    $('keyPaths').textContent = (j.key_path || '') + '  ·  ' + (j.cert_path || '');
+    $('btnResetKey').classList.toggle('hidden', !j.custom_present);
+  } catch(e) {
+    $('keySource').textContent = 'Status unavailable';
+    $('keyFp').textContent = e.message;
+  }
+}
+async function importSigningKey(){
+  const kf = $('keyFile').files[0];
+  const cf = $('certFile').files[0];
+  const msg = $('keyMsg');
+  if(!kf || !cf){
+    msg.style.color = 'var(--warn)';
+    msg.textContent = 'Choose both the .pk8 private key and matching .der certificate.';
+    return;
+  }
+  if(kf.size > 65536 || cf.size > 65536){
+    msg.style.color = 'var(--err)';
+    msg.textContent = 'Key/certificate is larger than 64 KB; use compact DER files.';
+    return;
+  }
+  msg.style.color = 'var(--dim)';
+  msg.textContent = 'Validating and importing…';
+  $('btnImportKey').disabled = true;
+  try {
+    const [key_b64, cert_b64] = await Promise.all([fileToBase64(kf), fileToBase64(cf)]);
+    await getJSON('/api/signing-key/import', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({key_b64, cert_b64})
+    });
+    msg.style.color = 'var(--ok)';
+    msg.textContent = 'Imported and validated. New base/split signing uses this key.';
+    $('keyFile').value = '';
+    $('certFile').value = '';
+    await loadSigningKey();
+  } catch(e) {
+    msg.style.color = 'var(--err)';
+    msg.textContent = 'Import failed: ' + e.message;
+    await loadSigningKey();
+  } finally {
+    $('btnImportKey').disabled = false;
+  }
+}
+async function resetSigningKey(){
+  if(!window.confirm('Remove the imported key and restore the built-in signing key?')) return;
+  const msg = $('keyMsg');
+  msg.style.color = 'var(--dim)';
+  msg.textContent = 'Restoring built-in key…';
+  try {
+    await getJSON('/api/signing-key/reset', {method: 'POST'});
+    msg.style.color = 'var(--ok)';
+    msg.textContent = 'Built-in key restored.';
+    await loadSigningKey();
+  } catch(e) {
+    msg.style.color = 'var(--err)';
+    msg.textContent = 'Reset failed: ' + e.message;
+  }
+}
+$('btnImportKey').onclick = importSigningKey;
+$('btnResetKey').onclick = resetSigningKey;
 $('btnUploadStart').onclick = startUpload;
 $('btnPathStart').onclick = startPath;
 $('btnRefreshCands').onclick = () => loadCandidates('origCandidates', 'apks');
@@ -1690,6 +1909,7 @@ $('btnCopyPath').onclick = async () => {
   catch(e) { $('step3msg').textContent = t; }
 };
 window.addEventListener('load', async () => {
+  loadSigningKey();
   loadCandidates('origCandidates', 'apks');
   loadCandidates('editedCandidates', 'apk');
   const saved = localStorage.getItem('pairipk_job');
@@ -1799,6 +2019,9 @@ class Handler(BaseHTTPRequestHandler):
                 if kind not in ("apks", "apk"):
                     kind = "apks"
                 self.send_json(200, {"items": scan_candidates(kind)})
+                return
+            if path == "/api/signing-key":
+                self.send_json(200, signing_key_info())
                 return
             if path == "/api/job":
                 jid = (qs.get("id") or [""])[0]
@@ -1928,6 +2151,28 @@ class Handler(BaseHTTPRequestHandler):
                 job_set(job, stage="finalizing", message="Starting finalize…")
                 threading.Thread(target=finalize_thread, args=(job, edited), daemon=True).start()
                 self.send_json(200, {"ok": True})
+                return
+
+            if path == "/api/signing-key/import":
+                raw = self.read_body_to_bytes(cap=256 * 1024)
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                    key_bytes = base64.b64decode(payload.get("key_b64") or "", validate=True)
+                    cert_bytes = base64.b64decode(payload.get("cert_b64") or "", validate=True)
+                except Exception:
+                    self.send_json(400, {"error": "expected JSON with base64 key_b64 and cert_b64"})
+                    return
+                try:
+                    import_signing_key(key_bytes, cert_bytes)
+                except ValueError as e:
+                    self.send_json(400, {"error": str(e)})
+                    return
+                self.send_json(200, signing_key_info())
+                return
+
+            if path == "/api/signing-key/reset":
+                info = reset_signing_key()
+                self.send_json(200, info)
                 return
 
             self.send_json(404, {"error": "not found"})

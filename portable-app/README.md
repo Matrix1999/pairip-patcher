@@ -1,6 +1,6 @@
 # PairIP Patcher — standalone Android APK
 
-`PairIPPatcher-portable.apk` (v1.4) is a self-contained arm64 Android app. It bundles a
+`PairIPPatcher-portable.apk` (v1.9) is a self-contained arm64 Android app. It bundles a
 trimmed Python 3.14 runtime, a trimmed Java 21 JRE (`java.base`, used by
 reseam's embedded JVM for bundle patches), the patcher UI/server, reseam + the
 IdentityCrisis bundle, libtagfree, pdelta and zipalign. No Termux, system Java,
@@ -14,10 +14,13 @@ apktool or toolchain setup is needed on the target device.
    the app's private files dir, taking a few seconds. Grant storage permission
    when asked so outputs can be written to shared storage.
 3. The app starts its local server and loads the patcher UI in a WebView.
-4. Pick or upload the original `.apks`, wait for reseam to produce `base.apk`.
-5. Download `base.apk`, edit it with MT Manager (or another tool), then upload or
+4. Optional: use the **Signing key** card to import an EC P-256 or RSA PKCS#8
+   `.pk8` key and matching DER `.der` certificate. The pair is validated and stored in
+   `Download/PairIPPatcher/keys/`; **Restore built-in key** switches back.
+5. Pick or upload the original `.apks`, wait for reseam to produce `base.apk`.
+6. Download `base.apk`, edit it with MT Manager (or another tool), then upload or
    select the edited `base.apk` and finalize.
-6. Use **Download single APK** / **Download patched APKS**. Files are saved to:
+7. Use **Download single APK** / **Download patched APKS**. Files are saved to:
    - `/sdcard/Download/PairIPPatcher/out/` normally
    - fallback: `Android/data/com.pairipk.portable/files/PairIPPatcher/out/`
      when shared storage is not writable (e.g. Android 13+ without legacy
@@ -29,10 +32,12 @@ lists. Old internal job temp dirs are cleared on each app launch.
 
 ## Notes
 
+- v1.9 adds the **Signing key** import card and `/api/signing-key*` endpoints, with pure-Python EC P-256 and RSA signing support. Imported keys persist outside the extracted payload in `Download/PairIPPatcher/keys/`.
 - arm64-v8a devices only (the bundled Python/reseam binaries are arm64).
-- Outputs are signed with the reseam key (cert SHA-256
+- Outputs are signed with the reseam key by default (cert SHA-256
   `2f08fb07aa9600cfacc474e6f6a3ca86b611f11bcd476cb1c241ab8607e570f7`),
-  v2+v3, alignment preserved.
+  v2+v3, alignment preserved. A validated custom EC P-256 or RSA `.pk8` + `.der`
+  imported from the UI overrides that key for all base/split/merged outputs in the job.
 - The wrapper APK targets SDK 28 so it can execute the bundled binaries from
   its private data directory and use legacy shared storage.
 - UI: if startup fails, the error, `server.log`, and device/runtime diagnostics
