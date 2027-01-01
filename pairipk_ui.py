@@ -1482,63 +1482,77 @@ INDEX_HTML = r"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PairIPK Studio</title>
+<title>PAIRIP PATCHER</title>
 <style>
-:root{--bg:#0c1015;--card:#151b23;--card2:#1b232e;--line:#26303d;--txt:#e6edf3;--dim:#8b98a8;--acc:#4da3ff;--acc2:#2b7cd3;--ok:#3fb950;--err:#f85149;--warn:#d29922}
+:root{color-scheme:dark;--bg:#000000;--card:#000000;--card2:#000000;--line:#FF0000;--txt:#FFFFFF;--dim:#FFFFFF;--acc:#FF0000;--acc2:#FF0000;--ok:#FFFFFF;--err:#FF0000;--warn:#FFFFFF}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.45 -apple-system,Roboto,Segoe UI,sans-serif;padding-bottom:40px}
-header{padding:18px 16px 10px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#141c26,#0c1015)}
-h1{margin:0;font-size:20px;letter-spacing:.3px}
-.sub{color:var(--dim);font-size:12px;margin-top:3px}
-main{max-width:760px;margin:0 auto;padding:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
-.card h2{margin:0 0 10px;font-size:16px;color:#cfe3ff}
+html{background:#000000;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 -apple-system,Roboto,Segoe UI,sans-serif;padding-bottom:40px}
+header{max-width:760px;margin:0 auto;padding:24px 20px 20px;background:#000000;text-align:center;border-bottom:3px solid #FF0000}
+.brand-emblem{display:block;width:112px;height:112px;margin:0 auto 12px}
+h1{margin:0;font-size:clamp(24px,6vw,34px);font-weight:900;letter-spacing:.015em;line-height:1.1}
+.sub{color:#FFFFFF;font-size:12px;margin-top:9px}
+header .sub a{color:#FFFFFF!important;text-decoration:underline;text-underline-offset:3px}
+main{max-width:760px;margin:0 auto;padding:16px}
+.card{background:#000000;border:1.5px solid #FF0000;border-radius:16px;padding:18px;margin:16px 0}
+.card h2{margin:0 0 12px;font-size:18px;font-weight:800;color:#FFFFFF;line-height:1.25}
 .hidden{display:none!important}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
-input[type=file],input[type=text],select{flex:1;min-width:180px;background:var(--card2);color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:10px;font-size:14px}
-input[type=file]{padding:8px}
-button,.btn{cursor:pointer;background:var(--acc2);color:#fff;border:0;border-radius:9px;padding:10px 14px;font-size:14px;font-weight:600;text-decoration:none;display:inline-block}
-button:hover,.btn:hover{background:var(--acc)}
-button.primary,.btn.primary{background:#238636}
-button.primary:hover,.btn.primary:hover{background:#2ea043}
-button:disabled{opacity:.5;pointer-events:none}
-.or{color:var(--dim);font-size:12px;margin:12px 0 2px;text-transform:uppercase;letter-spacing:.6px}
-.msg{color:var(--warn);font-size:13px;margin-top:6px;min-height:18px}
-.progress{display:flex;gap:10px;align-items:center;color:#b9c8da;font-size:14px;margin-bottom:10px}
-.spinner{width:18px;height:18px;border:3px solid #2b3948;border-top-color:var(--acc);border-radius:50%;animation:spin .8s linear infinite;flex:none}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}
+input[type=file],input[type=text],select{flex:1;min-width:0;max-width:100%;background:#000000;color:#FFFFFF;border:1px solid #FF0000;border-radius:10px;padding:12px;font-size:14px}
+input[type=file]{padding:9px}
+input[type=file]::file-selector-button{margin-right:10px;min-height:38px;border:1px solid #FF0000;background:#000000;color:#FFFFFF;font:inherit;font-weight:700;border-radius:8px;cursor:pointer}
+button,.btn{cursor:pointer;background:#000000;color:#FFFFFF;border:1.5px solid #FF0000;border-radius:10px;padding:12px 16px;min-height:46px;font-size:14px;font-weight:800;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;transition:transform .12s ease,background .12s ease}
+button:hover,.btn:hover{background:#FF0000}
+button.primary,.btn.primary{background:#FF0000;color:#FFFFFF;border-color:#FF0000}
+button.primary:hover,.btn.primary:hover{background:#000000}
+button:active,.btn:active{transform:scale(.98)}
+button:disabled{opacity:.65;pointer-events:none}
+button:focus-visible,.btn:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #FFFFFF;outline-offset:3px}
+.or{color:#FFFFFF;font-size:12px;margin:14px 0 3px;text-transform:uppercase;letter-spacing:.5px}
+.msg{color:#FFFFFF;font-size:13px;margin-top:6px;min-height:18px}
+.progress{display:flex;gap:10px;align-items:center;color:#FFFFFF;font-size:15px;font-weight:700;margin-bottom:12px}
+.spinner{width:22px;height:22px;border:3px solid #FFFFFF;border-top-color:#FF0000;border-radius:50%;animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
-.log{background:#090d12;border:1px solid var(--line);border-radius:10px;padding:10px;font:11.5px/1.45 ui-monospace,Menlo,Consolas,monospace;color:#a9b7c6;max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-word}
-.pathbox{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0}
-.pathbox code{flex:1;min-width:200px;font:12px ui-monospace,monospace;color:#9fd0ff;word-break:break-all}
-ol.steps{margin:8px 0 12px;padding-left:20px;color:#c3cedb;font-size:13.5px}
-ol.steps li{margin:5px 0}
-code{background:#0d141c;border-radius:5px;padding:1px 5px;font-family:ui-monospace,monospace;font-size:12.5px}
-.banner{background:#10241a;border:1px solid #1f6f3d;color:#7ee2a0;border-radius:10px;padding:10px 12px;font-size:13.5px;margin:8px 0}
-.banner.error{background:#291314;border-color:#7d2a2e;color:#ff9b9b}
-.errorcard{border-color:#5a2326}
+.log{background:#000000;border:1px solid #FF0000;border-radius:10px;padding:12px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#FFFFFF;max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.pathbox{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#000000;border:1px solid #FF0000;border-radius:10px;padding:12px;margin:10px 0}
+.pathbox code{flex:1;min-width:0;font:12px ui-monospace,monospace;color:#FFFFFF;word-break:break-all}
+ol.steps{margin:10px 0 14px;padding-left:22px;color:#FFFFFF;font-size:13.5px}
+ol.steps li{margin:6px 0}
+code{background:#000000;color:#FFFFFF;border-radius:4px;padding:1px 4px;font-family:ui-monospace,monospace;font-size:12.5px}
+.banner{background:#000000;border:2px solid #FF0000;color:#FFFFFF;border-radius:10px;padding:14px;font-size:14px;margin:10px 0}
+.banner.error{background:#000000;border-color:#FF0000;color:#FFFFFF}
+.errorcard{border-width:3px}
 table.kv{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
-table.kv td{padding:6px 4px;border-bottom:1px solid #1e2732;vertical-align:top;word-break:break-word}
-table.kv td:first-child{color:var(--dim);width:120px}
-details{margin-top:8px}
-summary{cursor:pointer;color:var(--dim);font-size:13px}
-.badge{display:inline-block;background:#16324d;color:#8ecbff;border-radius:6px;padding:1px 7px;font-size:11.5px;margin-right:4px}
+table.kv td{padding:10px 4px;border-bottom:1px solid #FF0000;vertical-align:top;word-break:break-word}
+table.kv td:first-child{color:#FFFFFF;width:120px}
+details{margin-top:10px}
+summary{cursor:pointer;color:#FFFFFF;font-size:13px;font-weight:700}
+.badge{display:inline-block;background:#000000;border:1px solid #FF0000;color:#FFFFFF;border-radius:6px;padding:3px 8px;font-size:11.5px;margin-right:4px;font-weight:700}
+@media(max-width:480px){header{padding:20px 14px 16px}main{padding:12px}.card{padding:15px}.row{gap:8px}.row input,.row select{flex-basis:100%}.row button,.row .btn{flex:1 1 auto}table.kv td:first-child{width:90px}.brand-emblem{width:100px;height:100px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}button,.btn{transition:none}.spinner{animation:none}}
 </style></head>
 <body>
 <header>
-  <h1>PairIPK Studio</h1>
-  <div class="sub">reseam pairipVmIntegrity + IdentityCrisis · MT base edit · delta rebuild · signed APKS</div>
+  <svg class="brand-emblem" role="img" aria-label="Crowned MATRIX shield emblem" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
+    <path fill="#FF0000" d="M23 9 42 23 60 3 78 23 97 9 90 34 60 42 30 34Z"/>
+    <path fill="#FF0000" d="M10 33 60 51 110 33 110 75Q110 94 60 119 10 94 10 75Z"/>
+    <path fill="#000000" d="M21 49 60 63 99 49 99 75Q99 87 60 106 21 87 21 75Z"/>
+    <path fill="#FFFFFF" d="M27 61 51 71 51 94 41 87 41 77 36 75 36 83 27 77ZM56 73 93 60 93 79 67 89 67 101 56 108ZM67 77 67 81 82 75 82 70Z"/>
+  </svg>
+  <h1>PAIRIP PATCHER</h1>
+  <div class="sub">Android toolkit</div>
   <div class="sub" style="margin-top:8px">
     <a href="#legalCard" style="color:var(--acc)">License &amp; source</a>
     · <a href="/legal/notice" style="color:var(--acc)">NOTICE / Section 7</a>
     · <a href="/legal/license" style="color:var(--acc)">AGPL-3.0</a>
-    · <a href="https://github.com/itsnomy/pairip-patcher" style="color:var(--acc)">Source code</a>
+    · <a href="https://github.com/itsnomy/pairip-patcher" style="color:var(--acc)">Upstream source</a>\n    · <a href="https://github.com/Matrix1999/pairip-patcher" style="color:var(--acc)">MATRIX fork</a>
   </div>
 </header>
 <main>
 <section id="keyCard" class="card">
   <h2>Signing key</h2>
   <table class="kv">
-    <tr><td>Active key</td><td><span id="keySource" class="badge">Loading…</span><span id="keyCustomTag" class="badge hidden" style="background:#3d2f12;color:#f0c674">imported</span></td></tr>
+    <tr><td>Active key</td><td><span id="keySource" class="badge">Loading…</span><span id="keyCustomTag" class="badge hidden" style="background:#000000;color:#FFFFFF">imported</span></td></tr>
     <tr><td>SHA-256 cert</td><td><code id="keyFp" style="font-size:11.5px">…</code></td></tr>
     <tr><td>Key files</td><td><code id="keyPaths" style="font-size:10.5px;word-break:break-all">…</code></td></tr>
   </table>
@@ -1548,7 +1562,7 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   </div>
   <div class="row">
     <button id="btnImportKey" class="primary">Import PK8 + DER</button>
-    <button id="btnResetKey" class="btn hidden" style="background:#7d2a2e">Restore built-in key</button>
+    <button id="btnResetKey" class="btn hidden" style="background:#000000">Restore built-in key</button>
   </div>
   <div id="keyMsg" class="msg"></div>
   <details>
@@ -1573,7 +1587,7 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   <div class="or">or pick a file already on this device</div>
   <div class="row">
     <select id="origCandidates"></select>
-    <button id="btnRefreshCands" class="btn" style="background:#303b49">Refresh</button>
+    <button id="btnRefreshCands" class="btn" style="background:#000000">Refresh</button>
   </div>
   <div class="row">
     <input type="text" id="origPath" placeholder="/sdcard/.../App.apks">
@@ -1590,10 +1604,10 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
 
 <section id="step3" class="card hidden">
   <h2>3 · Edit base.apk in MT Manager</h2>
-  <p style="margin:0 0 6px;color:#c3cedb">Reseam patches are applied. The working <b>base.apk</b> is ready:</p>
+  <p style="margin:0 0 6px;color:#FFFFFF">Reseam patches are applied. The working <b>base.apk</b> is ready:</p>
   <div class="pathbox">
     <code id="baseWorkPath"></code>
-    <button id="btnCopyPath" class="btn" style="background:#303b49">Copy path</button>
+    <button id="btnCopyPath" class="btn" style="background:#000000">Copy path</button>
     <a id="btnDownloadBase" class="btn">Download base</a>
   </div>
   <ol class="steps">
@@ -1609,7 +1623,7 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   <div class="or">or path to modified base on device</div>
   <div class="row">
     <select id="editedCandidates"></select>
-    <button id="btnRefreshEdited" class="btn" style="background:#303b49">Refresh</button>
+    <button id="btnRefreshEdited" class="btn" style="background:#000000">Refresh</button>
   </div>
   <div class="row">
     <input type="text" id="editedPath" placeholder="/sdcard/Download/base.apk">
@@ -1635,7 +1649,7 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   <div class="row" style="margin-top:14px">
     <a id="btnDownloadSingle" class="btn primary hidden">Download single APK</a>
     <a id="btnDownloadOut" class="btn">Download patched APKS</a>
-    <button id="btnNewJob" style="background:#303b49">Start new job</button>
+    <button id="btnNewJob" style="background:#000000">Start new job</button>
   </div>
 </section>
 
@@ -1644,19 +1658,19 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   <div id="errorMsg" class="banner error"></div>
   <pre id="errorLog" class="log"></pre>
   <div class="row" style="margin-top:10px">
-    <button id="btnNewJob2" style="background:#303b49">Start new job</button>
+    <button id="btnNewJob2" style="background:#000000">Start new job</button>
   </div>
 </section>
 
 <section id="legalCard" class="card">
   <h2>License, source &amp; third-party notices</h2>
-  <p style="margin:6px 0;color:#c3cedb;font-size:13.5px">
+  <p style="margin:6px 0;color:#FFFFFF;font-size:13.5px">
     PairIP Patcher / PairIPK Studio / PairIPPatcher portable ·
     Copyright (C) 2026–2027 itsnomy and PairIP Patcher contributors.
     This interface and the PairIP Patcher source are licensed under
     <b>AGPL-3.0-or-later</b>, with no warranty to the extent permitted by law.
   </p>
-  <p style="margin:6px 0;color:#c3cedb;font-size:13.5px">
+  <p style="margin:6px 0;color:#FFFFFF;font-size:13.5px">
     Source and corresponding build scripts:
     <a href="https://github.com/itsnomy/pairip-patcher" style="color:var(--acc)">github.com/itsnomy/pairip-patcher</a>.
     Bundled Reseam and IdentityCrisis material remains under its upstream AGPL and Section 7 terms.
@@ -1759,7 +1773,7 @@ function render(job){
         <tr><td>Single delta rebuild</td><td>${s.delta_verify || ''} (${(s.delta_bytes||0).toLocaleString()} byte delta)</td></tr>
         <tr><td>Merged splits</td><td>${ms.res_entries_added || 0} res + ${ms.lib_entries_added || 0} lib + ${ms.asset_entries_added || 0} assets entries · manifest split attrs stripped: ${ms.manifest_attrs_removed || 0}</td></tr>`;
     } else if (r.single_error) {
-      singleRows = `<tr><td>Single APK</td><td style="color:#ff9b9b">failed: ${r.single_error}</td></tr>`;
+      singleRows = `<tr><td>Single APK</td><td style="color:#FFFFFF">failed: ${r.single_error}</td></tr>`;
     }
     $('resultBody').innerHTML = `
       <table class="kv">
