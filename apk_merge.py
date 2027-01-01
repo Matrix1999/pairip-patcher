@@ -166,7 +166,8 @@ def _safe_dt(dt):
 
 def merge_splits_into_base(base_apk, split_apks, out_zip_path, log=None):
     """Write `out_zip_path` = base entries (minus signatures / IdentityCrisis)
-    + merged resources.arsc + patched manifest + split res/* and lib/* entries.
+    + merged resources.arsc + patched manifest + all split entries (res/*,
+    lib/*, assets/* and any other non-manifest payloads).
 
     Returns stats dict. Caller zipaligns / recomputes delta / signs.
     """
@@ -174,101 +175,111 @@ def merge_splits_into_base(base_apk, split_apks, out_zip_path, log=None):
     base_apk = Path(base_apk)
     split_apks = [Path(p) for p in split_apks]
     base_z, base_map = _read_zip_map(base_apk)
+    split_zips = {}
     try:
-        base_arsc = base_z.read("resources.arsc")
-    except KeyError:
-        raise MergeError("base.apk has no resources.arsc")
-    base_manifest = base_z.read("AndroidManifest.xml")
+        try:
+            base_arsc = base_z.read("resources.arsc")
+        except KeyError:
+            raise MergeError("base.apk has no resources.arsc")
+        base_manifest = base_z.read("AndroidManifest.xml")
 
-    merged_arsc = base_arsc
-    extra_entries = {}  # name -> (bytes, compress_type, date_time, external_attr)
-    stats = {
-        "splits_merged": [],
-        "res_entries_added": 0,
-        "lib_entries_added": 0,
-        "manifest_attrs_removed": 0,
-        "arsc_stats": [],
-        "skipped_existing": [],
-    }
+        merged_arsc = base_arsc
+        extra_entries = []  # (name, split_path, ZipInfo)
+        extra_seen = set()
+        stats = {
+            "splits_merged": [],
+            "res_entries_added": 0,
+            "lib_entries_added": 0,
+            "asset_entries_added": 0,
+            "other_entries_added": 0,
+            "manifest_attrs_removed": 0,
+            "arsc_stats": [],
+            "skipped_existing": [],
+        }
+        skip_names = {"AndroidManifest.xml", "resources.arsc", "stamp-cert-sha256"}
 
-    for sp_path in split_apks:
-        sz, smap = _read_zip_map(sp_path)
-        with sz:
-            names = list(smap.keys())
-            res_entries = [n for n in names if n.startswith("res/")]
-            lib_entries = [n for n in names if n.startswith("lib/")]
-            has_arsc = "resources.arsc" in smap
-            if has_arsc:
+        for sp_path in split_apks:
+            sz, smap = _read_zip_map(sp_path)
+            split_zips[sp_path] = sz
+            if "resources.arsc" in smap:
                 split_arsc = sz.read("resources.arsc")
                 merged_arsc, ast = merge_arsc(merged_arsc, split_arsc)
                 stats["arsc_stats"].append(ast)
                 if ast["collisions"]:
                     log(f"arsc collisions in {sp_path}: {len(ast['collisions'])}")
-            for n in res_entries + lib_entries:
-                if n in base_map:
+            for info in sz.infolist():
+                n = info.filename
+                if not n or n.endswith("/") or n in skip_names:
+                    continue
+                if n.startswith("META-INF/") or is_ic_asset(n):
+                    continue
+                if n in base_map or n in extra_seen:
                     stats["skipped_existing"].append(n)
                     continue
-                if n in extra_entries:
-                    continue
-                info = smap[n]
-                data = sz.read(info)
-                extra_entries[n] = (
-                    data,
-                    info.compress_type,
-                    _safe_dt(info.date_time),
-                    info.external_attr,
-                )
+                extra_seen.add(n)
+                extra_entries.append((n, sp_path, info))
                 if n.startswith("res/"):
                     stats["res_entries_added"] += 1
-                else:
+                elif n.startswith("lib/"):
                     stats["lib_entries_added"] += 1
+                elif n.startswith("assets/"):
+                    stats["asset_entries_added"] += 1
+                else:
+                    stats["other_entries_added"] += 1
             stats["splits_merged"].append(sp_path.name)
 
-    patched_manifest, removed = strip_manifest_split_attrs(base_manifest)
-    stats["manifest_attrs_removed"] = removed // 20
-    if not stats["manifest_attrs_removed"]:
-        log("warning: no requiredSplitTypes/splitTypes attributes found to strip")
+        patched_manifest, removed = strip_manifest_split_attrs(base_manifest)
+        stats["manifest_attrs_removed"] = removed // 20
+        if not stats["manifest_attrs_removed"]:
+            log("warning: no requiredSplitTypes/splitTypes attributes found to strip")
 
-    # build merged unsigned zip
-    with zipfile.ZipFile(out_zip_path, "w", allowZip64=True) as zout:
-        seen = set()
-        for info in base_z.infolist():
-            n = info.filename
-            if n in seen:
-                continue
-            seen.add(n)
-            if is_sig_name(n) or is_ic_asset(n):
-                continue
-            info_attr = info.external_attr
-            if n == "AndroidManifest.xml":
-                data = patched_manifest
-            elif n == "resources.arsc":
-                data = merged_arsc
-            else:
-                data = base_z.read(info)
-            comp = info.compress_type
-            if n == "resources.arsc":
-                comp = zipfile.ZIP_STORED
-            zi = zipfile.ZipInfo(n, date_time=_safe_dt(info.date_time))
-            zi.compress_type = comp
-            zi.external_attr = info_attr
-            zi.internal_attr = info.internal_attr
-            zi.create_system = info.create_system
-            zout.writestr(zi, data)
-        for n in sorted(extra_entries):
-            if n in seen:
-                continue
-            seen.add(n)
-            data, comp, dt, ext_attr = extra_entries[n]
-            if n == "resources.arsc":
-                comp = zipfile.ZIP_STORED
-            zi = zipfile.ZipInfo(n, date_time=dt)
-            zi.compress_type = comp
-            zi.external_attr = ext_attr
-            zout.writestr(zi, data)
-    base_z.close()
-    stats["merged_arsc_size"] = len(merged_arsc)
-    return stats
+        # build merged unsigned zip
+        with zipfile.ZipFile(out_zip_path, "w", allowZip64=True) as zout:
+            seen = set()
+            for info in base_z.infolist():
+                n = info.filename
+                if n in seen:
+                    continue
+                seen.add(n)
+                if is_sig_name(n) or is_ic_asset(n):
+                    continue
+                info_attr = info.external_attr
+                if n == "AndroidManifest.xml":
+                    data = patched_manifest
+                elif n == "resources.arsc":
+                    data = merged_arsc
+                else:
+                    data = base_z.read(info)
+                comp = info.compress_type
+                if n == "resources.arsc":
+                    comp = zipfile.ZIP_STORED
+                zi = zipfile.ZipInfo(n, date_time=_safe_dt(info.date_time))
+                zi.compress_type = comp
+                zi.external_attr = info_attr
+                zi.internal_attr = info.internal_attr
+                zi.create_system = info.create_system
+                zout.writestr(zi, data)
+            for n, sp_path, info in sorted(extra_entries, key=lambda x: x[0]):
+                if n in seen:
+                    continue
+                seen.add(n)
+                comp = info.compress_type
+                if n == "resources.arsc":
+                    comp = zipfile.ZIP_STORED
+                zi = zipfile.ZipInfo(n, date_time=_safe_dt(info.date_time))
+                zi.compress_type = comp
+                zi.external_attr = info.external_attr
+                zi.internal_attr = info.internal_attr
+                zi.create_system = info.create_system
+                sz = split_zips[sp_path]
+                with sz.open(info) as src, zout.open(zi, "w") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+        stats["merged_arsc_size"] = len(merged_arsc)
+        return stats
+    finally:
+        base_z.close()
+        for sz in split_zips.values():
+            sz.close()
 
 
 # ---------------------------------------------------------------------------
@@ -404,6 +415,7 @@ def build_single_apk(
     stats = merge_splits_into_base(base_apk, split_apks, raw_apk, log=log)
     log(
         f"merged base: +{stats['res_entries_added']} res, +{stats['lib_entries_added']} lib, "
+        f"+{stats['asset_entries_added']} assets, +{stats['other_entries_added']} other, "
         f"manifest attrs stripped={stats['manifest_attrs_removed']}, "
         f"arsc={stats['merged_arsc_size']} bytes"
     )

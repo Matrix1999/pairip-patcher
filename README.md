@@ -4,12 +4,12 @@ On-device pipeline for patching PairIP / IdentityCrisis-protected Android apps w
 
 Two frontends share the same pipeline:
 
-- **Standalone Android app** — `portable-app/PairIPPatcher-portable.apk` (v1.7). Self-contained: bundles Python, a trimmed Java runtime, reseam, the patch bundle, signing/delta helpers, and a local WebView UI. No Termux or external toolchain on the target device.
+- **Standalone Android app** — `portable-app/PairIPPatcher-portable.apk` (v1.8). Self-contained: bundles Python, a trimmed Java runtime, reseam, the patch bundle, signing/delta helpers, and a local WebView UI. No Termux or external toolchain on the target device.
 - **Termux / Linux CLI** — `finalize-pairip-apks.py`, `pairipk_ui.py`, and `apks2apk.py`. Use your own installed Python, Java, `zipalign`, and `apksigner`.
 
 ## Features
 
-- Runs reseam 1.8.2 with the fixed `identity-crisis` 1.9.0 bundle. Apps whose Pairip VM key is Play-managed are detected via `isEncryptionKeyPresent`: `pairipVmIntegrity` refuses to keep such a VM, so the pipeline switches to `removePairip` with `killVM=true` + `identityCrisis` + `spoofApkFileAccess`. For those jobs it also rewrites the manifest `appComponentFactory` from `com.pairip.vmencryption.KeyImportAppComponentFactory` to `androidx.core.app.CoreComponentFactory` (so the app no longer bounces to the Play Store for the missing VM key) and patches the remaining virtualized reflection stubs in place (`dex_patch.py`: super/hook-helper delegation, null-binder returns, `return-void`; no new dex IDs, checksum/signature refreshed).
+- Runs reseam 1.8.2 with the fixed `identity-crisis` 1.9.0 bundle. Apps whose Pairip VM key is Play-managed are detected via `isEncryptionKeyPresent`: `pairipVmIntegrity` refuses to keep such a VM, so the pipeline switches to `removePairip` with `killVM=true` + `identityCrisis` + `spoofApkFileAccess`. For those jobs it also rewrites the manifest `appComponentFactory` from `com.pairip.vmencryption.KeyImportAppComponentFactory` to `androidx.core.app.CoreComponentFactory` (so the app no longer bounces to the Play Store for the missing VM key) and patches the remaining virtualized reflection stubs in place (`dex_patch.py`: super/hook-helper delegation, `App.onCreate` field-init call, null-binder returns, `return-void`; no new dex IDs, checksum/signature refreshed).
 - Prepares the reseam input first: strips pairip components nested inside other pairip components from the base manifest (their deletion order otherwise dead-handles the child element) and re-signs the edited base, since `spoofApkFileAccess` requires the input to still match its signature.
 - Local web UI (`ThreadingHTTPServer`, stdlib only) for selecting/uploading an original `.apks` or `.apk`, waiting for the reseam baseline, downloading `base.apk`, attaching the MT-edited base, and downloading the result.
 - Regenerates the `assets/IdentityCrisis` GDIFF delta from the edited base against the untouched pristine original.
@@ -17,7 +17,7 @@ Two frontends share the same pipeline:
 - Allocates new dex payloads into the next contiguous `classesN.dex` slots and validates DEX headers and the 64K method-id limit.
 - Pure-Python APK Signature Scheme v2 + v3 signer/verifier (`apksign.py`) for the portable app and the on-device UI.
 - Generates GDIFF deltas without Java using the native `pdelta` helper (`gdiff.py`).
-- Merges split APKs into a standalone APK (`arsc_merge.py` + `apk_merge.py`): merges `resources.arsc`, copies split resources/libs, strips `requiredSplitTypes` / `splitTypes` from the binary manifest, and rebuilds the base delta against the pristine original base.
+- Merges split APKs into a standalone APK (`arsc_merge.py` + `apk_merge.py`): merges `resources.arsc`, copies split resources/libs/assets, strips `requiredSplitTypes` / `splitTypes` from the binary manifest, and rebuilds the base delta against the pristine original base.
 - Self-contained portable build with `$ORIGIN`-relative ELF RUNPATHs, 16 KB-aligned ELFs, a trimmed CPython runtime, a jlinked Java 21 `java.base` + `jdk.crypto.ec` JRE, and the `libtagfree.so` shim needed by reseam's embedded JVM.
 - Signed with one persistent key across base and splits; outputs verify with `apksigner`, `zipalign -P 16 4`, and byte-exact IdentityCrisis reconstruction.
 
@@ -51,12 +51,12 @@ Working files live under `/sdcard/Download/PairIPPatcher/work/<job>/`, and scan 
 | Property | Value |
 |---|---|
 | Package | `com.pairipk.portable` |
-| Version | 1.7 (versionCode 8, payload version 7) |
+| Version | 1.8 (versionCode 9, payload version 8) |
 | File | `portable-app/PairIPPatcher-portable.apk` (tracked in this repo) |
 | Size | 43,255,463 bytes |
-| MD5 | `fee582356376b759e4bf278e34911d35` |
-| SHA-256 | `7a578cf34dd891eb12d096b1075df8a6e3e69aa0cd90d1822231f3286f4c5225` |
-| GitHub release | [`v1.7`](https://github.com/itsnomy/pairip-patcher/releases/tag/v1.7) |
+| MD5 | `141df47c43919af57b72c31c9a816efd` |
+| SHA-256 | `ec11130fbf586ff4ec356de6855b3803948a65eafbefcb572fb5ba979d12d574` |
+| GitHub release | [`v1.8`](https://github.com/itsnomy/pairip-patcher/releases/tag/v1.8) |
 | Min SDK / target SDK | 24 / 28 |
 | ABI | arm64-v8a only |
 | Icon | adaptive (`mipmap-anydpi-v26`) + legacy PNG fallbacks for every density, generated by `portable-app/gen_icon.py` |
@@ -400,10 +400,13 @@ Earlier v1.4 payload validation on host with a clean environment and no `LD_LIBR
 - The v1.5 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.5 / versionCode 6.
 - The v1.6 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.6 / versionCode 7.
 - The v1.7 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.7 / versionCode 8.
+- The v1.8 APK itself verifies v2 + v3, passes `zipalign -c -P 16 4`, and reports package `com.pairipk.portable` version 1.8 / versionCode 9.
 
 The portable v1.6 change: the jlinked JRE now carries `jdk.crypto.ec` (SunEC, +109 KB). Reproduced on host with an EC P-256-signed APK: the v1.5 JRE (`java.base` only) failed inside `spoofApkFileAccess` → `Malformed public key: java.security.NoSuchAlgorithmException: EC KeyFactory not available`; the v1.6 payload JRE lists `jdk.crypto.ec@21.0.13.1` and patches the same APK with `failed=0`.
 
 The portable v1.7 change fixes the Play Store redirect on Play-managed PairIP VM apps. Root cause: `removePairip` leaves the manifest `android:appComponentFactory="com.pairip.vmencryption.KeyImportAppComponentFactory"`; without the Play-managed VM key that factory starts a placeholder activity that asks Play for the key. `prepare_reseam_input` now rewrites the factory to `androidx.core.app.CoreComponentFactory` before re-signing, `removePairip` runs with `killVM=true`, and `dex_patch.py` rewrites the 16 surviving PairIP reflection stubs (which would otherwise NPE invoking a null `java.lang.reflect.Method`) in place. Validated end-to-end on host against `Mojo_3.32.1.apks`: manifest `application` is `video.mojo.app.App` with the stock factory, no `com.pairip.*` components remain, 16/16 stubs patched with valid dex checksums, and both the `.apks` and merged single `.apk` verify v3 and pass `zipalign -P 16 4` with byte-exact IdentityCrisis reconstruction (`equal=true`).
+
+The portable v1.8 change fixes the Mojo crash-on-start after v1.7. Two causes: (1) `apk_merge.py` only copied split `res/` and `lib/` entries, dropping all 3,591 split assets (`assets/mojo_data/*` templates/effects/fonts and `assets/musics/*`, ~144 MB raw); the single APK now merges split `assets/*` and other non-manifest payloads too. (2) The `App.onCreate` PairIP stub had been replaced with only `invoke-super Lmg6.onCreate()`; `dex_patch.py` now also performs `iget-object v0, App.f` and `invoke-virtual Lnl8.a()` inside the 16-unit budget, restoring `Nope.init`/engine initialization after Hilt field injection. Validated end-to-end on host against `Mojo_3.32.1.apks`: merged single APK has 6,207 entries including all 3,591 split assets, `App.onCreate` is `invoke-super` + `App.f` + `Lnl8.a()` + `return-void`, 16/16 stubs patched, v3 signature and `zipalign -P 16 4` pass, and IdentityCrisis reconstruction is `size=83578912 crc=26eee3c equal=true`.
 
 ## Troubleshooting
 
@@ -418,8 +421,8 @@ The portable v1.7 change fixes the Play Store redirect on Play-managed PairIP VM
 | `invalid or removed XML element` from `removePairip` | A pairip component is nested inside another pairip component, so the parent is deleted before the child. Since v1.5 `prepare_reseam_input` strips those nestings from the base manifest before reseam runs. |
 | `the VM is encrypted with a key only Google Play imports` | The app uses Play-managed Pairip VM encryption; `pairipVmIntegrity` refuses to keep such a VM. Since v1.5 the pipeline detects `isEncryptionKeyPresent` and patches with `removePairip` + `identityCrisis` + `spoofApkFileAccess` instead. |
 | `apksigner verify failed … Missing META-INF/MANIFEST.MF` | The component (e.g. `split_templates`) declares no `uses-sdk`, so apksigner falls back to min SDK 1 and demands a JAR/v1 signature. Since v1.5 verification uses the package's min SDK from the base manifest. |
-| `EC KeyFactory not available` / `Malformed public key` in `spoofApkFileAccess` | The app is signed with an EC/EdDSA key and the bundled JRE lacked SunEC. Since v1.6 the JRE includes `jdk.crypto.ec`; update the portable app and clear its data so payload version 7 re-extracts. |
-| `JVM error: JVM library not found` | Portable mode: bundled JRE missing or not extracted; reinstall/clear app data so payload version 7 re-extracts. Termux: install OpenJDK 21 and check `JAVA_HOME`. |
+| `EC KeyFactory not available` / `Malformed public key` in `spoofApkFileAccess` | The app is signed with an EC/EdDSA key and the bundled JRE lacked SunEC. Since v1.6 the JRE includes `jdk.crypto.ec`; update the portable app and clear its data so payload version 8 re-extracts. |
+| `JVM error: JVM library not found` | Portable mode: bundled JRE missing or not extracted; reinstall/clear app data so payload version 8 re-extracts. Termux: install OpenJDK 21 and check `JAVA_HOME`. |
 | reseam fails at `load_bundles` on Android | `libtagfree.so` not preloaded, or preload path wrong. Portable mode sets it via `main_env()`; verify the job log and `TAGFREE_LOG`. |
 | `could not locate universal-patches.jar` | Keep `reseam-files/identity-crisis-patched.reseam` next to the finalizer, or pass `--jar` to an extracted `universal-patches.jar`. |
 | `signing key not found` / `signing certificate not found` | Keep `reseam-files/patched.pk8` + `patched.der` next to the finalizer, or pass `--key` + `--cert`. |
@@ -428,7 +431,7 @@ The portable v1.7 change fixes the Play Store redirect on Play-managed PairIP VM
 | `cannot execute: required file not found` / wrong ELF | Wrong reseam asset ABI. Download the `termux-*` asset matching `uname -m`; Termux builds do not run on desktop Linux. |
 | Portable app stuck before UI / extraction issue | Check in-app diagnostics (Android release/SDK, ABI, runtime listing, `logcat` tail); ensure arm64-v8a device and free storage. |
 | Patched app opens Play Store / "download from Play" dialog on launch | Play-managed PairIP VM app patched before v1.7: the manifest still pointed at `KeyImportAppComponentFactory`. Re-run with v1.7; for such apps the pipeline now rewrites `appComponentFactory` to `androidx.core.app.CoreComponentFactory`, enables `killVM=true`, and patches the reflection stubs. |
-| App launches but patched app crashes / white screen | Install with all splits via SAI/MT Manager, clear app data after replacing the build, confirm edits landed in the edited base, and check `logcat` around launch. |
+| App launches but patched app crashes / white screen | Fixed in v1.8 for merged single APKs: copy split `assets/` (e.g. Mojo `assets/mojo_data/*`, `assets/musics/*`), and restore `App.onCreate` Nope init. Earlier single APKs lacked all split assets and app init; rebuild with v1.8. If still crashing, install splits via SAI/MT Manager, clear app data, and check `logcat` around launch. |
 
 ## Notes
 

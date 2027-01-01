@@ -1576,7 +1576,7 @@ function render(job){
         <tr><td>Single APK</td><td><code>${s.output_shared || ''}</code></td></tr>
         <tr><td>Single size / MD5</td><td>${(s.output_size||0).toLocaleString()} bytes · <code>${s.output_md5 || ''}</code></td></tr>
         <tr><td>Single delta rebuild</td><td>${s.delta_verify || ''} (${(s.delta_bytes||0).toLocaleString()} byte delta)</td></tr>
-        <tr><td>Merged splits</td><td>${ms.res_entries_added || 0} res + ${ms.lib_entries_added || 0} lib entries · manifest split attrs stripped: ${ms.manifest_attrs_removed || 0}</td></tr>`;
+        <tr><td>Merged splits</td><td>${ms.res_entries_added || 0} res + ${ms.lib_entries_added || 0} lib + ${ms.asset_entries_added || 0} assets entries · manifest split attrs stripped: ${ms.manifest_attrs_removed || 0}</td></tr>`;
     } else if (r.single_error) {
       singleRows = `<tr><td>Single APK</td><td style="color:#ff9b9b">failed: ${r.single_error}</td></tr>`;
     }

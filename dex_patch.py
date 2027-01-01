@@ -21,6 +21,7 @@ OP_MOVE_OBJECT = 0x07
 OP_RETURN_VOID = 0x0e
 OP_RETURN_OBJECT = 0x11
 OP_CONST_4 = 0x12
+OP_IGET_OBJECT = 0x54
 OP_INVOKE_VIRTUAL = 0x6e
 OP_INVOKE_SUPER = 0x6f
 OP_INVOKE_STATIC = 0x71
@@ -232,6 +233,10 @@ def _i21c(op, aa, bbbb):
     return [op | ((aa & 0xFF) << 8), bbbb & 0xFFFF]
 
 
+def _i22c(op, a, b, cccc):
+    return [op | ((a & 0xF) << 8) | ((b & 0xF) << 12), cccc & 0xFFFF]
+
+
 def _invoke(op, args):
     n = len(args)
     r = list(args) + [0] * (5 - n)
@@ -378,6 +383,45 @@ class Patcher:
         ops = self._code_opcodes(code_off)
         return 0x6f in ops or 0x75 in ops
 
+    def _code_uses_method(self, code_off, target_midx):
+        b = self.dex.data
+        _regs, _ins, _outs, _tries, insns_size, insns_off = \
+            self.dex.code_item(code_off)
+        invoke_ops = {0x6e, 0x6f, 0x70, 0x71, 0x72,
+                      0x74, 0x75, 0x76, 0x77, 0x78}
+        for k in range(insns_size - 1):
+            off = insns_off + k * 2
+            if (_u16(b, off) & 0xFF) in invoke_ops and \
+                    _u16(b, off + 2) == target_midx:
+                return True
+        return False
+
+    def _find_app_field_init(self, cls, this_reg, regs, ins):
+        """Find a Hilt-injected app field whose type has an idempotent a()V
+        initializer calling Nope.init (e.g. Mojo's App.f -> Lnl8.a())."""
+        if regs - ins < 1 or this_reg > 15:
+            return None
+        nope_init = self.dex.method_idx(
+            "Lorg/nopeforge/Nope;", "init", "(Landroid/content/Context;)V")
+        if nope_init is None:
+            return None
+        for fcls, ftyp, fname in cls["fields"]:
+            if fcls != cls["name"]:
+                continue
+            tcls = self.dex.classes.get(ftyp)
+            if not tcls:
+                continue
+            mi = tcls["methods"].get(("a", "()V"))
+            if not mi or not mi["code_off"] or (mi["access"] & 0x0008):
+                continue
+            if not self._code_uses_method(mi["code_off"], nope_init):
+                continue
+            fidx = self.dex.field_lookup.get((cls["name"], fname, ftyp))
+            midx = self.dex.method_idx(ftyp, "a", "()V")
+            if fidx is not None and midx is not None:
+                return fidx, ftyp, midx
+        return None
+
     def _super_method(self, cls, name, proto, bundled_fallback=None):
         """Return invoke-super instruction units for direct super call."""
         candidates = []
@@ -415,8 +459,19 @@ class Patcher:
 
         if self.dex.is_subclass(cls["name"], "Landroid/app/Application;"):
             if name == "onCreate" and proto == "()V":
-                body = self._patch_super_call(cls, mi, "onCreate", "()V", this_reg)
-                note = "super Application.onCreate"
+                super_body = self._patch_super_call(
+                    cls, mi, "onCreate", "()V", this_reg)
+                init = self._find_app_field_init(cls, this_reg, regs, ins)
+                if super_body is not None and init is not None:
+                    fidx, _ftyp, midx = init
+                    body = (super_body[:-1] +
+                            _i22c(OP_IGET_OBJECT, 0, this_reg, fidx) +
+                            _invoke_build(OP_INVOKE_VIRTUAL, midx, [0]) +
+                            _return_void())
+                    note = "super Application.onCreate + field init a()"
+                else:
+                    body = super_body
+                    note = "super Application.onCreate"
         elif self.dex.is_subclass(cls["name"], "Landroid/app/Service;"):
             if name == "onBind":
                 body = _return_null()
@@ -508,6 +563,8 @@ class Patcher:
             if op in (OP_INVOKE_VIRTUAL, OP_INVOKE_SUPER, OP_INVOKE_STATIC, 0x72):
                 max_args = max(max_args, (u >> 12) & 0xF)
                 k += 3
+            elif op == OP_IGET_OBJECT:
+                k += 2
             else:
                 k += 1
         self.dex.write_code(mi["code_off"], body, max_args)
