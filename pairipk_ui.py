@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+# PairIP Patcher — on-device PairIP/IdentityCrisis workflow and portable builder
+# Copyright (C) 2026-2027 itsnomy and PairIP Patcher contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of PairIP Patcher. It is licensed under the GNU AGPL v3
+# or later; see LICENSE and NOTICE. AGPL Section 7 terms for bundled Reseam
+# and Identity Crisis material apply to that upstream material and are
+# reproduced in NOTICE and THIRD_PARTY_NOTICES.md.
+
 """
 pairipk_ui.py — local web UI for the Easy Urdu PairIP pipeline.
 
@@ -66,6 +75,11 @@ SIGN_CERT = ROOT / "reseam-files" / "patched.der"
 KEYS_DIR = Path(os.environ.get("PAIRIPK_KEYS_DIR") or str(SHARED_ROOT / "keys"))
 CUSTOM_SIGN_KEY = KEYS_DIR / "custom.pk8"
 CUSTOM_SIGN_CERT = KEYS_DIR / "custom.der"
+LEGAL_DOCS = {
+    "license": ROOT / "LICENSE",
+    "notice": ROOT / "NOTICE",
+    "third-party": ROOT / "THIRD_PARTY_NOTICES.md",
+}
 TAGFREE_SO = ROOT / "libtagfree.so"
 TAGFREE_C = ROOT / "tagfree.c"
 DELTA_TOOL = ROOT / "deltatool"
@@ -1513,6 +1527,12 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
 <header>
   <h1>PairIPK Studio</h1>
   <div class="sub">reseam pairipVmIntegrity + IdentityCrisis · MT base edit · delta rebuild · signed APKS</div>
+  <div class="sub" style="margin-top:8px">
+    <a href="#legalCard" style="color:var(--acc)">License &amp; source</a>
+    · <a href="/legal/notice" style="color:var(--acc)">NOTICE / Section 7</a>
+    · <a href="/legal/license" style="color:var(--acc)">AGPL-3.0</a>
+    · <a href="https://github.com/itsnomy/pairip-patcher" style="color:var(--acc)">Source code</a>
+  </div>
 </header>
 <main>
 <section id="keyCard" class="card">
@@ -1625,6 +1645,33 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
   <pre id="errorLog" class="log"></pre>
   <div class="row" style="margin-top:10px">
     <button id="btnNewJob2" style="background:#303b49">Start new job</button>
+  </div>
+</section>
+
+<section id="legalCard" class="card">
+  <h2>License, source &amp; third-party notices</h2>
+  <p style="margin:6px 0;color:#c3cedb;font-size:13.5px">
+    PairIP Patcher / PairIPK Studio / PairIPPatcher portable ·
+    Copyright (C) 2026–2027 itsnomy and PairIP Patcher contributors.
+    This interface and the PairIP Patcher source are licensed under
+    <b>AGPL-3.0-or-later</b>, with no warranty to the extent permitted by law.
+  </p>
+  <p style="margin:6px 0;color:#c3cedb;font-size:13.5px">
+    Source and corresponding build scripts:
+    <a href="https://github.com/itsnomy/pairip-patcher" style="color:var(--acc)">github.com/itsnomy/pairip-patcher</a>.
+    Bundled Reseam and IdentityCrisis material remains under its upstream AGPL and Section 7 terms.
+    PairIP Patcher is an independent modified workflow/packaging work and is not the original Reseam or IdentityCrisis release;
+    the names “Reseam” and “Identity Crisis” are used only to identify upstream provenance and compatibility.
+  </p>
+  <p style="margin:6px 0;color:var(--dim);font-size:12.5px">
+    Required attributions preserved in the notices include “Copyright (C) 2026 Reseam contributors”,
+    “Copyright (C) 2026 Cossale and Reseam contributors”, and “Copyright (C) 2026 MadKarma”.
+  </p>
+  <div class="row">
+    <a class="btn" href="/legal/license">AGPL-3.0 text</a>
+    <a class="btn" href="/legal/notice">NOTICE / Section 7</a>
+    <a class="btn" href="/legal/third-party">Third-party notices</a>
+    <a class="btn" href="https://github.com/itsnomy/pairip-patcher">Source repository</a>
   </div>
 </section>
 </main>
@@ -2022,6 +2069,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/signing-key":
                 self.send_json(200, signing_key_info())
+                return
+            if path.startswith("/legal/"):
+                slug = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+                legal_path = LEGAL_DOCS.get(slug)
+                if not legal_path or not legal_path.is_file():
+                    self.send_json(404, {"error": "legal document not found"})
+                    return
+                self.send_bytes(
+                    200,
+                    legal_path.read_bytes(),
+                    "text/plain; charset=utf-8",
+                )
                 return
             if path == "/api/job":
                 jid = (qs.get("id") or [""])[0]

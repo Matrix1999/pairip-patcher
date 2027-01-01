@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+# PairIP Patcher — on-device PairIP/IdentityCrisis workflow and portable builder
+# Copyright (C) 2026-2027 itsnomy and PairIP Patcher contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of PairIP Patcher. It is licensed under the GNU AGPL v3
+# or later; see LICENSE and NOTICE. AGPL Section 7 terms for bundled Reseam
+# and Identity Crisis material apply to that upstream material and are
+# reproduced in NOTICE and THIRD_PARTY_NOTICES.md.
+
 """build_apk.py — rebuild PairIPPatcher-portable.apk from the local Termux tree.
 
 Stages a trimmed relocated CPython runtime (without ssl/crypto), the patcher
@@ -62,6 +71,7 @@ SCRIPTS = [
     "pairipk_ui.py", "apk_merge.py", "arsc_merge.py", "apksign.py", "gdiff.py",
     "apks2apk.py", "axml_edit.py", "dex_patch.py",
 ]
+LEGAL_FILES = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 RESEAM_RUNTIME_SHA256 = "50a979db146a3f0fe09c5c7da133c63d0d7df55e9833ea54582e7b655c17fa94"
 
 
@@ -248,6 +258,20 @@ def stage_payload(stage):
 
     for name in SCRIPTS:
         shutil.copy2(ROOT / name, app / name)
+    for name in LEGAL_FILES:
+        legal_src = ROOT / name
+        if legal_src.is_file():
+            shutil.copy2(legal_src, app / name)
+    legal_dir = app / "legal"
+    legal_dir.mkdir(exist_ok=True)
+    runtime_licenses = [
+        (PREFIX / "lib/python3.14/LICENSE.txt", "python-LICENSE.txt"),
+        (PREFIX / "share/doc/libandroid-spawn/LICENSE", "libandroid-spawn-LICENSE"),
+        (PREFIX / "share/doc/libandroid-support/LICENSE.txt", "libandroid-support-LICENSE"),
+    ]
+    for src, dst_name in runtime_licenses:
+        if src.is_file():
+            shutil.copy2(src, legal_dir / dst_name)
     shutil.copytree(ROOT / "reseam-files", app / "reseam-files")
     shutil.copy2(ROOT / "libtagfree.so", app / "libtagfree.so")
     jar_size = extract_runtime_jar(Path(RESEAM_SRC), app / "reseam-runtime.jar")
@@ -341,7 +365,11 @@ def make_payload_zip(stage, out):
 def payload_version():
     import hashlib
     h = hashlib.sha256()
-    for name in SCRIPTS + ["libtagfree.so", "reseam-files/identity-crisis-patched.reseam", "reseam-runtime.jar"]:
+    for name in SCRIPTS + LEGAL_FILES + [
+        "libtagfree.so",
+        "reseam-files/identity-crisis-patched.reseam",
+        "reseam-runtime.jar",
+    ]:
         p = ROOT / name
         h.update(name.encode())
         h.update(p.read_bytes())

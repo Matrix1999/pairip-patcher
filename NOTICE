@@ -1,0 +1,53 @@
+PairIP Patcher / PairIPK Studio / PairIPPatcher portable
+Copyright (C) 2026-2027 itsnomy and PairIP Patcher contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License along
+with this program. If not, see <https://www.gnu.org/licenses/>.
+
+Source code: <https://github.com/itsnomy/pairip-patcher>
+
+-------------------------------------------------------------------------------
+Section 7 notices for bundled Reseam and Identity Crisis material
+-------------------------------------------------------------------------------
+
+This distribution contains, invokes, and distributes patches/runtime material
+from Reseam and Identity Crisis. The complete upstream notices, including
+copyright lines and third-party dependency notices, are reproduced in
+THIRD_PARTY_NOTICES.md and under third-party/.
+
+The required upstream attributions include:
+
+  Copyright (C) 2026 Reseam contributors
+  Copyright (C) 2026 Cossale and Reseam contributors
+  Copyright (C) 2026 MadKarma <me@madkarma.top>
+
+AGPL-3.0 Section 7(b) — Attribution preservation:
+Copies and modified versions must preserve the upstream author attributions in
+source distributions and, where the program displays Appropriate Legal Notices,
+in those notices.
+
+AGPL-3.0 Section 7(c) — Origin and marking of modifications:
+Modified versions must not be presented as the original Reseam or Identity
+Crisis release. PairIP Patcher, PairIPK Studio, and PairIPPatcher portable are
+independent workflow, packaging, UI, signing, merging, and DEX-patching works
+that invoke and bundle those components. They must remain marked as different
+from upstream Reseam and Identity Crisis.
+
+AGPL-3.0 Section 7(e) — Trademarks:
+The upstream Section 7 terms grant no trademark rights to the names "Reseam",
+"Identity Crisis", their logos, or related marks. This project uses those
+names only to identify compatibility, provenance, and upstream components.
+
+The upstream Section 7 terms apply to the material copyrighted by their
+respective authors. They do not replace the AGPL-3.0 license applicable to the
+PairIP Patcher source code, and they do not impose additional restrictions on
+material owned by PairIP Patcher contributors beyond the AGPL-3.0 terms.
