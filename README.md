@@ -1,5 +1,7 @@
 # PairIP Patcher — Reseam workflow and standalone Android app
 
+> **Current source (main) — opt-in signing:** the Web UI no longer selects a bundled signing key automatically. An imported, valid key/certificate pair is required before a signing operation; removing it disables signing. Unsigned final export is not implemented. The checked-in v1.9.1 portable APK and standalone CLI have not been rebuilt or changed by this source update, so their earlier signing behavior may differ. Treat publicly distributed test keys as unsuitable for production use.
+
 On-device pipeline for patching PairIP / IdentityCrisis-protected Android apps while keeping the PairIP VM working (no Play Store redirect, crash, or white screen). The original APK is preserved as the IdentityCrisis reconstruction target; the patched base can be edited in MT Manager, then finalized, re-signed, verified, and packaged as either a split `.apks` or a merged standalone `.apk`.
 
 Two frontends share the same pipeline:
