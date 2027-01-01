@@ -230,15 +230,21 @@ def _key_cert_sha256(key_path, cert_path):
 def active_signing_key():
     """Return (key_path, cert_path, source, cert_sha256).
 
-    A validated custom.pk8/custom.der pair in KEYS_DIR wins; otherwise the
-    bundled default patched.pk8/patched.der is used.
+    Only an explicitly imported and validated key pair may be selected.
+    No key is selected by default; bundled test keys are never a fallback.
     """
     if CUSTOM_SIGN_KEY.is_file() and CUSTOM_SIGN_CERT.is_file():
         sha = _key_cert_sha256(CUSTOM_SIGN_KEY, CUSTOM_SIGN_CERT)
         if sha:
             return CUSTOM_SIGN_KEY, CUSTOM_SIGN_CERT, "custom", sha
-    sha = _key_cert_sha256(SIGN_KEY, SIGN_CERT)
-    return SIGN_KEY, SIGN_CERT, "default", sha
+    return None, None, "disabled", None
+
+
+def require_signing_key():
+    key, cert, source, sha = active_signing_key()
+    if key is None or cert is None:
+        raise RuntimeError("Signing disabled: import a valid signing key and certificate before signing.")
+    return key, cert, source, sha
 
 
 def signing_key_info():
@@ -247,8 +253,8 @@ def signing_key_info():
     return {
         "source": source,
         "cert_sha256": sha,
-        "key_path": str(key),
-        "cert_path": str(cert),
+        "key_path": str(key) if key is not None else "",
+        "cert_path": str(cert) if cert is not None else "",
         "custom_present": custom_present,
     }
 
@@ -293,7 +299,6 @@ def reset_signing_key():
 
 def ensure_tools(log=None):
     """Compile shims / DeltaTool if missing or stale; return (ok, missing_list)."""
-    active_key, active_cert, _source, _sha = active_signing_key()
     if PORTABLE:
         from gdiff import find_pdelta
         missing = []
@@ -301,8 +306,6 @@ def ensure_tools(log=None):
             ("reseam", RESEAM),
             ("bundle", BUNDLE),
             ("bundle trust key", TRUST_FILE),
-            ("signing key", active_key),
-            ("signing cert", active_cert),
             ("zipalign", ZIPALIGN),
             ("pdelta", find_pdelta()),
             ("libtagfree.so", TAGFREE_SO),
@@ -318,8 +321,6 @@ def ensure_tools(log=None):
         ("reseam", RESEAM),
         ("bundle", BUNDLE),
         ("bundle trust key", TRUST_FILE),
-        ("signing key", active_key),
-        ("signing cert", active_cert),
         ("apksigner", APKSIGNER),
         ("zipalign", ZIPALIGN),
         ("java", Path(JAVA_HOME) / "bin" / "java"),
@@ -795,7 +796,7 @@ def build_unsigned_base(edited_base, reseam_base, orig_base, work_dir, job):
 
 def sign_apk(src, dst, log=None, signer=None):
     if signer is None:
-        key_path, cert_path, key_source, _key_sha = active_signing_key()
+        key_path, cert_path, key_source, _key_sha = require_signing_key()
     else:
         key_path, cert_path, key_source = signer
     if log is not None:
@@ -1206,7 +1207,7 @@ def finalize_thread(job, edited_path):
 
         # Snapshot the signer once per finalize job. A key import/reset arriving
         # while base and splits are being signed must not produce mixed signers.
-        active_key, active_cert, key_source, key_sha = active_signing_key()
+        active_key, active_cert, key_source, key_sha = require_signing_key()
         snap_key = work / "active-signer.pk8"
         snap_cert = work / "active-signer.der"
         snap_key.write_bytes(Path(active_key).read_bytes())
@@ -1550,7 +1551,8 @@ summary{cursor:pointer;color:#FFFFFF;font-size:13px;font-weight:700}
 </header>
 <main>
 <section id="keyCard" class="card">
-  <h2>Signing key</h2>
+  <h2>Optional signing key</h2>
+  <p>Signing is disabled until a valid custom key is imported. This interface does not produce an unsigned final package.</p>
   <table class="kv">
     <tr><td>Active key</td><td><span id="keySource" class="badge">Loading…</span><span id="keyCustomTag" class="badge hidden" style="background:#000000;color:#FFFFFF">imported</span></td></tr>
     <tr><td>SHA-256 cert</td><td><code id="keyFp" style="font-size:11.5px">…</code></td></tr>
@@ -1562,7 +1564,7 @@ summary{cursor:pointer;color:#FFFFFF;font-size:13px;font-weight:700}
   </div>
   <div class="row">
     <button id="btnImportKey" class="primary">Import PK8 + DER</button>
-    <button id="btnResetKey" class="btn hidden" style="background:#000000">Restore built-in key</button>
+    <button id="btnResetKey" class="btn hidden" style="background:#000000">Remove imported key</button>
   </div>
   <div id="keyMsg" class="msg"></div>
   <details>
@@ -1891,11 +1893,11 @@ async function loadSigningKey(){
   try {
     const j = await getJSON('/api/signing-key');
     const custom = j.source === 'custom';
-    $('keySource').textContent = custom ? 'Custom imported key' : 'Built-in reseam key';
+    $('keySource').textContent = custom ? 'Custom imported key' : 'Signing disabled';
     $('keyCustomTag').classList.toggle('hidden', !custom);
-    $('keyFp').textContent = formatFingerprint(j.cert_sha256);
+    $('keyFp').textContent = custom ? formatFingerprint(j.cert_sha256) : 'No active certificate';
     $('keyFp').title = (j.key_path || '') + '  ·  ' + (j.cert_path || '');
-    $('keyPaths').textContent = (j.key_path || '') + '  ·  ' + (j.cert_path || '');
+    $('keyPaths').textContent = custom ? (j.key_path || '') + '  ·  ' + (j.cert_path || '') : 'No key selected';
     $('btnResetKey').classList.toggle('hidden', !j.custom_present);
   } catch(e) {
     $('keySource').textContent = 'Status unavailable';
@@ -1940,14 +1942,14 @@ async function importSigningKey(){
   }
 }
 async function resetSigningKey(){
-  if(!window.confirm('Remove the imported key and restore the built-in signing key?')) return;
+  if(!window.confirm('Remove the imported key and disable signing?')) return;
   const msg = $('keyMsg');
   msg.style.color = 'var(--dim)';
-  msg.textContent = 'Restoring built-in key…';
+  msg.textContent = 'Disabling signing…';
   try {
     await getJSON('/api/signing-key/reset', {method: 'POST'});
     msg.style.color = 'var(--ok)';
-    msg.textContent = 'Built-in key restored.';
+    msg.textContent = 'Signing disabled. No built-in fallback.';
     await loadSigningKey();
   } catch(e) {
     msg.style.color = 'var(--err)';
